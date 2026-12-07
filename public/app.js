@@ -24,7 +24,9 @@
     send: '<line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>',
     trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/>',
     userPlus: '<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/>',
-    inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>'
+    inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+    refresh: '<path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>',
+    sparkles: '<path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/>'
   };
 
   function icon(name, cls = 'ico ico-sm') {
@@ -66,7 +68,16 @@
     wecomEnabled: false,
     activeTab: 'meetings',
     statusFilter: '',
+    mineFilter: 'all',
     statsScope: 'all',
+    statsDept: '',
+    statsView: 'meetings',
+    statsMemberSort: 'joined',
+    statsOnlyActive: true,
+    memberFilter: 'active',
+    memberDept: '',
+    wecomSyncing: false,
+    auditCat: 'all',
     formExpectedIds: new Set(),
     formRecorderIds: new Set(),
     detailMeetingId: '',
@@ -160,17 +171,29 @@
     return `<span class="pill ${cls}">${esc(t('st_' + st))}</span>`;
   }
 
+  function statusDot(st) {
+    const cls = st === 'open' ? 'sdot-open' : (st === 'pending' ? 'sdot-pending' : 'sdot-closed');
+    return `<span class="sdot ${cls}">${esc(t('st_' + st))}</span>`;
+  }
+
   function recordStatusPill(st) {
     const map = { ontime: 'pill-ok', late: 'pill-late', manual: 'pill-manual', leave: 'pill-leave', absent: 'pill-absent' };
     return `<span class="pill ${map[st] || 'pill-muted'}">${esc(t('rec_' + st))}</span>`;
   }
 
-  function kpiCardHtml(label, value, { valueCls = '', iconName = 'calendar', iconCls = '' } = {}) {
+  function recordStatusDot(st) {
+    const map = { ontime: 'sdot-ok', late: 'sdot-late', manual: 'sdot-manual', leave: 'sdot-leave', absent: 'sdot-absent' };
+    return `<span class="sdot ${map[st] || ''}">${esc(t('rec_' + st))}</span>`;
+  }
+
+  function kpiCardHtml(label, value, { valueCls = '', iconName = 'calendar', iconCls = '', sub = '', barPct = null } = {}) {
     return `
       <div class="kpi-card">
-        <div>
+        <div class="kpi-body">
           <div class="kpi-label">${esc(label)}</div>
           <div class="kpi-value ${valueCls}">${esc(value)}</div>
+          ${sub ? `<div class="kpi-sub">${esc(sub)}</div>` : ''}
+          ${typeof barPct === 'number' ? `<div class="kpi-bar"><div class="kpi-bar-fill" style="width:${Math.max(0, Math.min(100, barPct))}%"></div></div>` : ''}
         </div>
         <span class="kpi-icon ${iconCls}">${icon(iconName, 'ico')}</span>
       </div>
@@ -220,6 +243,7 @@
       $('app').classList.remove('hidden');
 
       const isAdmin = state.user && state.user.role === 'admin';
+      if ($('navAdminGroup')) $('navAdminGroup').classList.toggle('hidden', !isAdmin);
       $('navMembers').classList.toggle('hidden', !isAdmin);
       $('mnavMembers').classList.toggle('hidden', !isAdmin);
       $('navAudit').classList.toggle('hidden', !isAdmin);
@@ -310,6 +334,7 @@
       sec.classList.toggle('active', sec.id === 'tab-' + tab);
     });
     $('pageTitle').textContent = t('nav_' + tab);
+    if ($('pageSub')) $('pageSub').textContent = t('sub_' + tab);
     closeSidebar();
     renderAll();
   }
@@ -390,10 +415,12 @@
     const emptyEl = $('meetingEmpty');
     if (!filtered.length) {
       listEl.innerHTML = '';
+      listEl.classList.add('hidden');
       emptyEl.classList.remove('hidden');
       emptyEl.innerHTML = emptyStateHtml(state.meetings.length ? t('emptyFiltered') : t('emptyMeetings'));
       return;
     }
+    listEl.classList.remove('hidden');
     emptyEl.classList.add('hidden');
 
     listEl.innerHTML = filtered.map((m) => {
@@ -442,60 +469,179 @@
     }).join('');
   }
 
-  /* ------------------------------ Tab 2: 我的记录 ------------------------------ */
+  /* ------------------------------ Tab 2: 我的记录（重构） ------------------------------ */
+
+  function mineStatusBadge(m, meId) {
+    const rec = m.myCheckin;
+    if (rec) {
+      return {
+        pill: recordStatusPill(rec.status),
+        timeText: rec.checkedAt ? formatTimeSec(rec.checkedAt) : ''
+      };
+    }
+    const isExpected = (m.expectedUserIds || []).includes(meId);
+    if (m.checkinStatus === 'closed') {
+      return {
+        pill: isExpected
+          ? recordStatusPill('absent')
+          : `<span class="pill pill-muted">${esc(t('mineStatusNotJoined'))}</span>`,
+        timeText: ''
+      };
+    }
+    return {
+      pill: `<span class="pill pill-pending">${esc(t('mineStatusUpcoming'))}</span>`,
+      timeText: ''
+    };
+  }
 
   function renderMineTab() {
     const meId = state.me;
-    const mine = sortedMeetings(state.meetings).filter((m) =>
+    const allMine = sortedMeetings(state.meetings).filter((m) =>
       m.myCheckin ||
       (m.expectedUserIds || []).includes(meId) ||
       m.organizerId === meId ||
       (m.recorderIds || []).includes(meId)
     );
 
-    const joined = mine.filter((m) => m.myCheckin && m.myCheckin.status !== 'leave');
-    const ontime = joined.filter((m) => m.myCheckin.status === 'ontime').length;
-    const late = joined.filter((m) => m.myCheckin.status === 'late').length;
-    const minutesReady = mine.filter((m) => m.stats && m.stats.minutesUploaded).length;
+    const joinedList = allMine.filter((m) => m.myCheckin && m.myCheckin.status !== 'leave');
+    const managedList = allMine.filter((m) => m.organizerId === meId || (m.recorderIds || []).includes(meId));
+    const minutesList = allMine.filter((m) => m.stats && m.stats.minutesUploaded);
+    const pendingManagedMinutes = managedList.filter((m) => !(m.stats && m.stats.minutesUploaded));
 
-    $('mineKpiGrid').innerHTML = [
-      kpiCardHtml(t('mineMeetingsCount'), joined.length, { valueCls: 'accent', iconName: 'calendar', iconCls: 'emerald' }),
-      kpiCardHtml(t('mineOntimeCount'), ontime, { iconName: 'checkCircle', iconCls: 'blue' }),
-      kpiCardHtml(t('mineLateCount'), late, { valueCls: late > 0 ? 'amber' : '', iconName: 'clock', iconCls: 'amber' }),
-      kpiCardHtml(t('mineMinutesReady'), minutesReady, { iconName: 'file' })
-    ].join('');
+    const expectedClosedCount = allMine.filter((m) =>
+      (m.expectedUserIds || []).includes(meId) &&
+      (m.checkinStatus === 'closed' || (m.myCheckin && m.myCheckin.status !== 'leave'))
+    ).length;
+    const myExpectedJoined = allMine.filter((m) =>
+      (m.expectedUserIds || []).includes(meId) && m.myCheckin && m.myCheckin.status !== 'leave'
+    ).length;
+    const attendRate = expectedClosedCount > 0
+      ? Math.round((myExpectedJoined / expectedClosedCount) * 100)
+      : (joinedList.length > 0 ? 100 : null);
 
-    const tbody = $('mineTbody');
-    if (!mine.length) {
-      tbody.innerHTML = '';
-      $('mineEmpty').classList.remove('hidden');
-      $('mineEmpty').innerHTML = emptyStateHtml(t('mineEmpty'));
+    const ontime = joinedList.filter((m) => m.myCheckin.status === 'ontime').length;
+    const late = joinedList.filter((m) => m.myCheckin.status === 'late').length;
+
+    const ringR = 21;
+    const ringC = 2 * Math.PI * ringR;
+    const ringDash = attendRate != null ? ((attendRate / 100) * ringC).toFixed(2) : '0';
+
+    $('mineHeroStrip').innerHTML = `
+      <div class="mine-hero-main">
+        <div class="mine-ring-wrap">
+          <svg viewBox="0 0 54 54" class="mine-ring-svg">
+            <circle cx="27" cy="27" r="${ringR}" fill="none" stroke="#D1FAE5" stroke-width="5"/>
+            <circle cx="27" cy="27" r="${ringR}" fill="none" stroke="#0D7A5F" stroke-width="5" stroke-linecap="round" stroke-dasharray="${ringDash} ${ringC.toFixed(2)}"/>
+          </svg>
+          <div class="mine-ring-meta">
+            <strong>${attendRate != null ? attendRate + '%' : '–'}</strong>
+            <span>${esc(t('mineAttendRate'))}</span>
+          </div>
+        </div>
+        <div class="mine-stat-pills">
+          <div class="mine-stat-chip"><span>${esc(t('mineMeetingsCount'))}</span><strong class="tabular">${joinedList.length}</strong></div>
+          <div class="mine-stat-chip"><span>${esc(t('mineOntimeCount'))}</span><strong class="tabular text-ok">${ontime}</strong></div>
+          <div class="mine-stat-chip"><span>${esc(t('mineLateCount'))}</span><strong class="tabular ${late > 0 ? 'text-amber' : ''}">${late}</strong></div>
+          <div class="mine-stat-chip"><span>${esc(t('mineMinutesReady'))}</span><strong class="tabular text-primary">${minutesList.length}</strong></div>
+        </div>
+      </div>
+      ${pendingManagedMinutes.length ? `
+        <button type="button" class="mine-pending-alert ${state.mineFilter === 'pending_minutes' ? 'active' : ''}" data-mfilter="pending_minutes">
+          ${icon('file', 'ico ico-sm')}
+          <span>${esc(t('minePendingMinutesBanner', { n: pendingManagedMinutes.length }))}</span>
+        </button>
+      ` : ''}
+    `;
+
+    // 同步分段器计数与激活态
+    const tabCounts = {
+      all: allMine.length,
+      joined: joinedList.length,
+      managed: managedList.length,
+      minutes: minutesList.length
+    };
+    document.querySelectorAll('#mineFilterSeg .seg-item').forEach((btn) => {
+      const key = btn.dataset.mfilter;
+      btn.classList.toggle('active', key === state.mineFilter);
+      const baseLabel = t('mineTab' + key[0].toUpperCase() + key.slice(1));
+      btn.innerHTML = `${esc(baseLabel)} <span class="seg-count">${tabCounts[key] || 0}</span>`;
+    });
+
+    const range = $('mineRange') ? $('mineRange').value : 'all';
+    const kw = $('mineSearch') ? $('mineSearch').value.trim().toLowerCase() : '';
+    const scopeIds = new Set(meetingsInScope(range).map((m) => m.id));
+
+    const filtered = allMine.filter((m) => {
+      if (!scopeIds.has(m.id)) return false;
+      if (state.mineFilter === 'joined' && !(m.myCheckin && m.myCheckin.status !== 'leave')) return false;
+      if (state.mineFilter === 'managed' && !(m.organizerId === meId || (m.recorderIds || []).includes(meId))) return false;
+      if (state.mineFilter === 'minutes' && !(m.stats && m.stats.minutesUploaded)) return false;
+      if (state.mineFilter === 'pending_minutes' && !((m.organizerId === meId || (m.recorderIds || []).includes(meId)) && !(m.stats && m.stats.minutesUploaded))) return false;
+      if (kw) {
+        const hay = `${m.title} ${m.location || ''} ${m.hostName || ''}`.toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+
+    const listEl = $('mineList');
+    const emptyEl = $('mineEmpty');
+    if (!filtered.length) {
+      listEl.innerHTML = '';
+      listEl.classList.add('hidden');
+      emptyEl.classList.remove('hidden');
+      emptyEl.innerHTML = emptyStateHtml(allMine.length ? t('emptyFiltered') : t('mineEmpty'));
       return;
     }
-    $('mineEmpty').classList.add('hidden');
-    tbody.innerHTML = mine.map((m) => {
-      const rec = m.myCheckin;
-      const stHtml = rec ? recordStatusPill(rec.status) : recordStatusPill('absent');
-      const minHtml = (m.stats && m.stats.minutesUploaded)
-        ? `<span class="pill pill-ok">${esc(t('minutesUploaded'))}</span>`
-        : `<span class="pill pill-muted">${esc(t('minutesPending'))}</span>`;
+    listEl.classList.remove('hidden');
+    emptyEl.classList.add('hidden');
+
+    listEl.innerHTML = filtered.map((m) => {
+      const badge = mineStatusBadge(m, meId);
+      const hasMin = Boolean(m.stats && m.stats.minutesUploaded);
+      const attCount = (m.stats && m.stats.attachmentCount) || 0;
+      const roleLabels = [];
+      if (m.organizerId === meId) roleLabels.push(t('mineRoleOrganizer'));
+      if ((m.recorderIds || []).includes(meId)) roleLabels.push(t('mineRoleRecorder'));
+      const parts = String(m.date || '').split('-');
+      const shortDate = parts.length === 3 ? `${parts[1]}/${parts[2]}` : m.date;
+
+      const primaryAction = hasMin
+        ? `<button type="button" class="btn btn-soft btn-sm" data-open-minutes="${esc(m.id)}">${icon('file')}<span>${esc(t('viewMinutes'))}${attCount ? ` (${attCount})` : ''}</span></button>`
+        : (m.canManage
+          ? `<button type="button" class="btn btn-amber btn-sm" data-open-minutes="${esc(m.id)}">${icon('edit')}<span>${esc(t('uploadMinutes'))}</span></button>`
+          : '');
+
       return `
-        <tr>
-          <td><strong>${esc(m.title)}</strong>${m.location ? `<div class="muted" style="font-size:12px">${esc(m.location)}</div>` : ''}</td>
-          <td class="mono">${esc(m.date)} ${esc(m.startTime)}–${esc(m.endTime)}</td>
-          <td>${stHtml}</td>
-          <td class="mono">${rec ? esc(formatDateTime(rec.checkedAt)) : '-'}</td>
-          <td>${minHtml}</td>
-          <td style="text-align:right;white-space:nowrap">
-            <button type="button" class="btn btn-ghost btn-sm" data-open-minutes="${esc(m.id)}">${esc(t('viewMinutes'))}</button>
-            <button type="button" class="btn btn-soft btn-sm" data-open-detail="${esc(m.id)}">${esc(t('viewDetail'))}</button>
-          </td>
-        </tr>
+        <div class="mine-row">
+          <div class="mine-date-col">
+            <div class="mine-date-md tabular">${esc(shortDate)}</div>
+            <div class="mine-date-time tabular">${esc(m.startTime)}–${esc(m.endTime)}</div>
+          </div>
+          <div class="mine-main">
+            <div class="mine-title-line">
+              <span class="meeting-title" data-open-detail="${esc(m.id)}">${esc(m.title)}</span>
+              ${roleLabels.map((rl) => `<span class="pill pill-violet">${esc(rl)}</span>`).join('')}
+              ${hasMin ? `<span class="pill pill-ok">${esc(t('minutesUploaded'))}</span>` : ''}
+            </div>
+            <div class="mine-meta-line">
+              ${badge.pill}
+              ${badge.timeText ? `<span class="meta-item mono">${icon('clock')}<span>${esc(badge.timeText)}</span></span>` : ''}
+              ${m.location ? `<span class="meta-item">${icon('pin')}<span>${esc(m.location)}</span></span>` : ''}
+              ${m.hostName ? `<span class="meta-item">${icon('mic')}<span>${esc(m.hostName)}</span></span>` : ''}
+            </div>
+          </div>
+          <div class="mine-actions">
+            ${m.canManage && m.checkinStatus === 'open' ? `<a class="btn btn-soft btn-sm" href="/screen?id=${encodeURIComponent(m.id)}" target="_blank" rel="noopener">${icon('qr')}<span>${esc(t('openScreen'))}</span></a>` : ''}
+            ${primaryAction}
+            <button type="button" class="btn btn-ghost btn-sm" data-open-detail="${esc(m.id)}">${esc(t('viewDetail'))}</button>
+          </div>
+        </div>
       `;
     }).join('');
   }
 
-  /* ------------------------------ Tab 3: 统计报表 ------------------------------ */
+  /* ------------------------------ Tab 3: 统计报表（重构） ------------------------------ */
 
   function meetingsInScope(scope) {
     if (scope === 'all') return state.meetings;
@@ -511,149 +657,643 @@
     return state.meetings.filter((x) => x.date >= start);
   }
 
-  function renderStatsTab() {
-    const list = sortedMeetings(meetingsInScope(state.statsScope));
-    const totalMeetings = list.length;
-    const totalAttend = list.reduce((s, m) => s + ((m.stats && m.stats.presentCount) || 0), 0);
-    const rateList = list.map((m) => m.stats && m.stats.attendanceRate).filter((v) => typeof v === 'number');
-    const avgAttendRate = rateList.length ? Math.round(rateList.reduce((a, b) => a + b, 0) / rateList.length) + '%' : '-';
-    const ontimeSum = list.reduce((s, m) => s + ((m.stats && m.stats.ontimeCount) || 0), 0);
-    const lateSum = list.reduce((s, m) => s + ((m.stats && m.stats.lateCount) || 0), 0);
-    const avgOntimeRate = (ontimeSum + lateSum) > 0 ? Math.round((ontimeSum / (ontimeSum + lateSum)) * 100) + '%' : '-';
-    const minDone = list.filter((m) => m.stats && m.stats.minutesUploaded).length;
-    const minRate = totalMeetings > 0 ? Math.round((minDone / totalMeetings) * 100) + '%' : '-';
+  function allDepartments() {
+    const set = new Set();
+    for (const u of state.users) {
+      if (u.department) set.add(u.department);
+    }
+    for (const m of state.meetings) {
+      for (const r of (m.checkins || [])) {
+        if (r.department) set.add(r.department);
+      }
+    }
+    return [...set].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  }
 
-    $('statsKpiGrid').innerHTML = [
-      kpiCardHtml(t('statTotalMeetings'), totalMeetings, { iconName: 'calendar', iconCls: 'blue' }),
-      kpiCardHtml(t('statTotalAttend'), totalAttend, { valueCls: 'accent', iconName: 'users', iconCls: 'emerald' }),
-      kpiCardHtml(`${t('statAvgAttendRate')} / ${t('statAvgOntimeRate')}`, `${avgAttendRate} / ${avgOntimeRate}`, { iconName: 'checkCircle' }),
-      kpiCardHtml(t('statMinutesRate'), minRate, { valueCls: 'amber', iconName: 'file', iconCls: 'amber' })
-    ].join('');
+  function computeScopedMeetingView(m, dept, userById) {
+    if (!dept) return { meeting: m, stats: m.stats || {}, relevant: true };
+    const expectedIds = (m.expectedUserIds || []).filter((id) => {
+      const u = userById.get(id);
+      return u && u.department === dept;
+    });
+    const expectedSet = new Set(expectedIds);
+    const checkins = (m.checkins || []).filter((r) => {
+      if (r.department === dept) return true;
+      const u = r.userId ? userById.get(r.userId) : null;
+      return Boolean(u && u.department === dept);
+    });
+    if (!expectedIds.length && !checkins.length) return { meeting: m, stats: null, relevant: false };
 
-    $('statsMeetingTbody').innerHTML = list.length
-      ? list.map((m) => {
-        const st = m.stats || {};
-        const att = st.expectedCount > 0
-          ? (st.presentCount !== st.expectedPresentCount
-            ? `${t('statPresent')} ${st.presentCount} (${st.expectedPresentCount}/${st.expectedCount} · ${st.attendanceRate}%)`
-            : `${st.expectedPresentCount}/${st.expectedCount} (${st.attendanceRate}%)`)
-          : `${st.presentCount}`;
-        return `
-          <tr>
-            <td><strong>${esc(m.title)}</strong></td>
-            <td class="mono">${esc(m.date)} ${esc(m.startTime)}–${esc(m.endTime)}</td>
-            <td class="tabular">${esc(att)}</td>
-            <td class="tabular">${st.lateCount || 0}</td>
-            <td>${st.minutesUploaded ? `<span class="pill pill-ok">${esc(t('minutesUploaded'))}</span>` : `<span class="pill pill-muted">${esc(t('minutesPending'))}</span>`}</td>
-            <td style="text-align:right"><a class="btn btn-ghost btn-sm" href="/api/meetings/${encodeURIComponent(m.id)}/export.csv?lang=${encodeURIComponent(getLang())}">${icon('download')}<span>${esc(t('exportCsv'))}</span></a></td>
-          </tr>
-        `;
-      }).join('')
-      : `<tr><td colspan="6" class="empty">${esc(t('emptyFiltered'))}</td></tr>`;
+    const checkedExpectedIds = new Set();
+    const leaveExpectedIds = new Set();
+    let ontimeCount = 0;
+    let lateCount = 0;
+    let manualCount = 0;
+    let leaveCount = 0;
+    let presentCount = 0;
+    for (const r of checkins) {
+      if (r.status === 'leave') {
+        leaveCount += 1;
+        if (r.userId && expectedSet.has(r.userId)) leaveExpectedIds.add(r.userId);
+        continue;
+      }
+      presentCount += 1;
+      if (r.status === 'ontime') ontimeCount += 1;
+      else if (r.status === 'late') lateCount += 1;
+      else if (r.status === 'manual') manualCount += 1;
+      if (r.userId && expectedSet.has(r.userId)) checkedExpectedIds.add(r.userId);
+    }
+    const absentUserIds = expectedIds.filter((id) => !checkedExpectedIds.has(id) && !leaveExpectedIds.has(id));
+    const expectedCount = expectedIds.length;
+    const expectedPresentCount = checkedExpectedIds.size;
+    const attendanceRate = expectedCount > 0 ? Math.round((expectedPresentCount / expectedCount) * 100) : null;
+    return {
+      meeting: m,
+      relevant: true,
+      stats: {
+        ...(m.stats || {}),
+        expectedCount,
+        expectedPresentCount,
+        presentCount,
+        ontimeCount,
+        lateCount,
+        manualCount,
+        leaveCount,
+        absentCount: absentUserIds.length,
+        absentUserIds,
+        attendanceRate
+      }
+    };
+  }
+
+  function renderStatsTrendChart(items) {
+    const el = $('statsTrendChart');
+    const badge = $('statsTrendBadge');
+    const recent = [...items]
+      .sort((a, b) => `${a.meeting.date} ${a.meeting.startTime}`.localeCompare(`${b.meeting.date} ${b.meeting.startTime}`))
+      .slice(-8);
+
+    if (!recent.length) {
+      badge.textContent = '0';
+      el.innerHTML = `<div class="viz-empty">${esc(t('statsDistEmpty'))}</div>`;
+      return;
+    }
+    badge.textContent = `${recent.length} ${getLang() === 'en' ? 'recent' : '场近期会议'}`;
+
+    const W = 560;
+    const H = 182;
+    const padL = 38;
+    const padR = 22;
+    const padT = 22;
+    const padB = 42;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const maxPresent = Math.max(1, ...recent.map((x) => x.stats.presentCount || 0));
+
+    const pts = recent.map((item, i) => {
+      const m = item.meeting;
+      const st = item.stats;
+      const hasRate = typeof st.attendanceRate === 'number';
+      const pct = hasRate ? Math.max(0, Math.min(100, st.attendanceRate)) : Math.round(((st.presentCount || 0) / maxPresent) * 100);
+      const x = recent.length === 1
+        ? padL + plotW / 2
+        : padL + (plotW * (i + 0.5)) / recent.length;
+      const y = padT + plotH - (pct / 100) * plotH;
+      const displayVal = hasRate ? `${st.attendanceRate}%` : `${st.presentCount || 0}`;
+      const shortTitle = m.title.length > 8 ? m.title.slice(0, 7) + '…' : m.title;
+      const md = String(m.date || '').slice(5);
+      const tip = `${m.title} · ${m.date} · ${t('statPresent')} ${st.presentCount || 0}${st.expectedCount ? '/' + st.expectedCount : ''}${hasRate ? ' (' + st.attendanceRate + '%)' : ''}`;
+      return { id: m.id, x, y, pct, displayVal, shortTitle, md, tip };
+    });
+
+    const lineD = pts.length > 1
+      ? pts.map((p, i) => {
+        if (i === 0) return `M ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+        const prev = pts[i - 1];
+        const cx = ((prev.x + p.x) / 2).toFixed(1);
+        return `C ${cx} ${prev.y.toFixed(1)}, ${cx} ${p.y.toFixed(1)}, ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+      }).join(' ')
+      : '';
+    const baseY = (padT + plotH).toFixed(1);
+    const areaD = pts.length > 1
+      ? `${lineD} L ${pts[pts.length - 1].x.toFixed(1)} ${baseY} L ${pts[0].x.toFixed(1)} ${baseY} Z`
+      : '';
+
+    const colW = plotW / Math.max(1, recent.length);
+    const gridLevels = [100, 50, 0];
+
+    el.innerHTML = `
+      <div class="trend-svg-wrap">
+        <svg viewBox="0 0 ${W} ${H}" class="trend-svg" preserveAspectRatio="xMidYMid meet">
+          <defs>
+            <linearGradient id="jadeAreaGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#10B981" stop-opacity="0.22"/>
+              <stop offset="100%" stop-color="#10B981" stop-opacity="0.0"/>
+            </linearGradient>
+          </defs>
+          ${gridLevels.map((lv) => {
+            const gy = (padT + plotH - (lv / 100) * plotH).toFixed(1);
+            return `
+              <line x1="${padL}" y1="${gy}" x2="${W - padR}" y2="${gy}" class="trend-grid-line"/>
+              <text x="${padL - 8}" y="${Number(gy) + 3.5}" text-anchor="end" class="trend-axis-text">${lv}%</text>
+            `;
+          }).join('')}
+          ${areaD ? `<path d="${areaD}" fill="url(#jadeAreaGrad)"/>` : ''}
+          ${lineD ? `<path d="${lineD}" fill="none" stroke="#0D7A5F" stroke-width="2.3" stroke-linecap="round"/>` : ''}
+          ${pts.map((p) => `
+            <g class="trend-point-group" data-open-detail="${esc(p.id)}">
+              <title>${esc(p.tip)}</title>
+              <rect x="${(p.x - colW / 2).toFixed(1)}" y="${padT}" width="${colW.toFixed(1)}" height="${plotH}" rx="6" class="trend-bar-bg"/>
+              <line x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${p.x.toFixed(1)}" y2="${baseY}" stroke="rgba(13,122,95,0.14)" stroke-width="1"/>
+              <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="7" class="trend-point-halo"/>
+              <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" class="trend-point-dot"/>
+              <text x="${p.x.toFixed(1)}" y="${Math.max(12, p.y - 10).toFixed(1)}" text-anchor="middle" class="trend-point-val">${esc(p.displayVal)}</text>
+              <text x="${p.x.toFixed(1)}" y="${H - 18}" text-anchor="middle" class="trend-x-label">${esc(p.shortTitle)}</text>
+              <text x="${p.x.toFixed(1)}" y="${H - 4}" text-anchor="middle" class="trend-x-date">${esc(p.md)}</text>
+            </g>
+          `).join('')}
+        </svg>
+      </div>
+    `;
+  }
+
+  function renderStatsDistChart(totals) {
+    const el = $('statsDistChart');
+    const segments = [
+      { key: 'ontime', label: t('rec_ontime'), count: totals.ontime, color: '#0D7A5F' },
+      { key: 'manual', label: t('rec_manual'), count: totals.manual, color: '#0284C7' },
+      { key: 'leave', label: t('rec_leave'), count: totals.leave, color: '#7C3AED' },
+      { key: 'late', label: t('rec_late'), count: totals.late, color: '#F59E0B' },
+      { key: 'absent', label: t('rec_absent'), count: totals.absent, color: '#EF4444' }
+    ];
+    const total = segments.reduce((s, x) => s + x.count, 0);
+    if (!total) {
+      el.innerHTML = `<div class="viz-empty">${esc(t('statsDistEmpty'))}</div>`;
+      return;
+    }
+
+    const r = 49;
+    const c = 2 * Math.PI * r;
+    let offset = 0;
+    const circles = segments.filter((s) => s.count > 0).map((s) => {
+      const len = (s.count / total) * c;
+      const gap = segments.filter((x) => x.count > 0).length > 1 ? 2.4 : 0;
+      const drawLen = Math.max(1.5, len - gap);
+      const svg = `<circle cx="60" cy="60" r="${r}" fill="none" stroke="${s.color}" stroke-width="9.5" stroke-dasharray="${drawLen.toFixed(2)} ${(c - drawLen).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" stroke-linecap="butt"/>`;
+      offset += len;
+      return svg;
+    }).join('');
+
+    el.innerHTML = `
+      <div class="dist-wrap">
+        <div class="donut-box">
+          <svg viewBox="0 0 120 120" class="donut-svg">
+            <circle cx="60" cy="60" r="${r}" fill="none" stroke="#EEF2F6" stroke-width="9.5"/>
+            ${circles}
+          </svg>
+          <div class="donut-center">
+            <strong class="tabular">${total}</strong>
+            <span>${esc(t('statsDistTotal'))}</span>
+          </div>
+        </div>
+        <div class="dist-legend">
+          ${segments.map((s) => {
+            const pct = Math.round((s.count / total) * 100);
+            return `
+              <div class="dist-row">
+                <span class="dist-key"><span class="dist-dot" style="background:${s.color}"></span>${esc(s.label)}</span>
+                <span class="dist-val tabular"><strong>${s.count}</strong> <span class="muted">(${pct}%)</span></span>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function buildStatsData() {
+    const userById = new Map(state.users.map((u) => [u.id, u]));
+    const scopedRaw = sortedMeetings(meetingsInScope(state.statsScope));
+    const items = scopedRaw
+      .map((m) => computeScopedMeetingView(m, state.statsDept, userById))
+      .filter((x) => x.relevant);
 
     const perUser = new Map();
-    for (const u of state.users) perUser.set(u.id, { user: u, joined: 0, ontime: 0, late: 0, absent: 0 });
-    for (const m of list) {
-      const st = m.stats || {};
+    for (const u of state.users) {
+      if (state.statsDept && u.department !== state.statsDept) continue;
+      perUser.set(u.id, { user: u, joined: 0, ontime: 0, late: 0, manual: 0, leave: 0, absent: 0 });
+    }
+    for (const item of items) {
+      const m = item.meeting;
+      const st = item.stats;
       for (const r of (m.checkins || [])) {
-        if (!r.userId || !perUser.has(r.userId) || r.status === 'leave') continue;
+        if (!r.userId || !perUser.has(r.userId)) continue;
         const row = perUser.get(r.userId);
+        if (r.status === 'leave') { row.leave += 1; continue; }
         row.joined += 1;
         if (r.status === 'ontime') row.ontime += 1;
         else if (r.status === 'late') row.late += 1;
+        else if (r.status === 'manual') row.manual += 1;
       }
       for (const absId of (st.absentUserIds || [])) {
         if (perUser.has(absId)) perUser.get(absId).absent += 1;
       }
     }
-    const rows = [...perUser.values()]
-      .filter((x) => x.joined > 0 || x.absent > 0)
-      .sort((a, b) => b.joined - a.joined || b.late - a.late);
 
-    $('statsMemberTbody').innerHTML = rows.length
-      ? rows.map((x) => `
-        <tr>
-          <td><span class="person-cell">${avatarHtml(x.user.name, 'avatar-sm')}<strong>${esc(shortUserName(x.user))}</strong></span></td>
-          <td>${esc(x.user.department || '-')}</td>
-          <td class="tabular"><strong>${x.joined}</strong></td>
-          <td class="tabular">${x.ontime}</td>
-          <td class="tabular">${x.late ? `<span class="pill pill-late">${x.late}</span>` : '0'}</td>
-          <td class="tabular">${x.absent ? `<span class="pill pill-absent">${x.absent}</span>` : '0'}</td>
-        </tr>
-      `).join('')
-      : `<tr><td colspan="6" class="empty">${esc(t('emptyFiltered'))}</td></tr>`;
+    const memberRows = [...perUser.values()]
+      .filter((x) => (x.joined > 0 || x.absent > 0 || x.leave > 0))
+      .filter((x) => !state.statsOnlyActive || x.user.active)
+      .map((x) => {
+        const denom = x.joined + x.absent;
+        return { ...x, rate: denom > 0 ? Math.round((x.joined / denom) * 100) : 100 };
+      });
+
+    return { items, memberRows };
+  }
+
+  function renderStatsTab() {
+    // 填充部门下拉
+    const depts = allDepartments();
+    const deptSelect = $('statsDeptFilter');
+    if (deptSelect) {
+      if (state.statsDept && !depts.includes(state.statsDept)) state.statsDept = '';
+      deptSelect.innerHTML = `<option value="">${esc(t('allDepartments'))}</option>` +
+        depts.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join('');
+      deptSelect.value = state.statsDept;
+    }
+
+    const { items, memberRows } = buildStatsData();
+
+    const totalMeetings = items.length;
+    const openMeetings = items.filter((x) => x.meeting.checkinStatus === 'open').length;
+    const closedMeetings = items.filter((x) => x.meeting.checkinStatus === 'closed').length;
+    const totalAttend = items.reduce((s, x) => s + (x.stats.presentCount || 0), 0);
+    const rateList = items.map((x) => x.stats.attendanceRate).filter((v) => typeof v === 'number');
+    const avgAttendNum = rateList.length ? Math.round(rateList.reduce((a, b) => a + b, 0) / rateList.length) : null;
+    const ontimeSum = items.reduce((s, x) => s + (x.stats.ontimeCount || 0), 0);
+    const lateSum = items.reduce((s, x) => s + (x.stats.lateCount || 0), 0);
+    const manualSum = items.reduce((s, x) => s + (x.stats.manualCount || 0), 0);
+    const leaveSum = items.reduce((s, x) => s + (x.stats.leaveCount || 0), 0);
+    const absentSum = items.reduce((s, x) => s + (x.stats.absentCount || 0), 0);
+    const avgOntimeNum = (ontimeSum + lateSum) > 0 ? Math.round((ontimeSum / (ontimeSum + lateSum)) * 100) : null;
+    const minDone = items.filter((x) => x.meeting.stats && x.meeting.stats.minutesUploaded).length;
+    const minRateNum = totalMeetings > 0 ? Math.round((minDone / totalMeetings) * 100) : null;
+
+    $('statsKpiGrid').innerHTML = [
+      kpiCardHtml(t('statTotalMeetings'), totalMeetings, {
+        iconName: 'calendar', iconCls: 'blue',
+        sub: t('statMeetingsSub', { open: openMeetings, closed: closedMeetings })
+      }),
+      kpiCardHtml(t('statAvgAttendRate'), avgAttendNum != null ? avgAttendNum + '%' : '-', {
+        valueCls: 'accent', iconName: 'users', iconCls: 'emerald',
+        sub: `${t('statTotalAttend')} ${totalAttend}`,
+        barPct: avgAttendNum
+      }),
+      kpiCardHtml(t('statAvgOntimeRate'), avgOntimeNum != null ? avgOntimeNum + '%' : '-', {
+        iconName: 'checkCircle', iconCls: 'emerald',
+        sub: t('statOntimeSub', { ontime: ontimeSum, late: lateSum }),
+        barPct: avgOntimeNum
+      }),
+      kpiCardHtml(t('statMinutesRate'), minRateNum != null ? minRateNum + '%' : '-', {
+        valueCls: minRateNum != null && minRateNum < 80 ? 'amber' : '', iconName: 'file', iconCls: 'amber',
+        sub: t('statMinutesSub', { done: minDone, total: totalMeetings }),
+        barPct: minRateNum
+      })
+    ].join('');
+
+    renderStatsTrendChart(items);
+    renderStatsDistChart({
+      ontime: ontimeSum,
+      manual: manualSum,
+      late: lateSum,
+      leave: leaveSum,
+      absent: absentSum
+    });
+
+    // 双 Tab 状态与工具条联动
+    const isMembers = state.statsView === 'members';
+    $('statsViewMeetingsBtn').classList.toggle('active', !isMembers);
+    $('statsViewMembersBtn').classList.toggle('active', isMembers);
+    $('statsViewMeetingsBtn').innerHTML = `${esc(t('statsTabMeetings'))} <span class="seg-count">${items.length}</span>`;
+    $('statsViewMembersBtn').innerHTML = `${esc(t('statsTabMembers'))} <span class="seg-count">${memberRows.length}</span>`;
+    $('statsMeetingsPane').classList.toggle('hidden', isMembers);
+    $('statsMembersPane').classList.toggle('hidden', !isMembers);
+    $('statsMemberSort').classList.toggle('hidden', !isMembers);
+    $('statsOnlyActiveWrap').classList.toggle('hidden', !isMembers);
+    $('statsSearch').placeholder = t(isMembers ? 'statsSearchMemberPh' : 'statsSearchMeetingPh');
+    $('exportStatsBtnText').textContent = t(isMembers ? 'exportMemberCsv' : 'exportReportCsv');
+
+    const kw = $('statsSearch').value.trim().toLowerCase();
+
+    if (!isMembers) {
+      const shownMeetings = items.filter((x) => {
+        if (!kw) return true;
+        const m = x.meeting;
+        return `${m.title} ${m.location || ''} ${m.hostName || ''}`.toLowerCase().includes(kw);
+      });
+      $('statsMeetingTbody').innerHTML = shownMeetings.length
+        ? shownMeetings.map((x) => {
+          const m = x.meeting;
+          const st = x.stats;
+          const pct = st.expectedCount > 0 ? Math.min(100, Math.round((st.expectedPresentCount / st.expectedCount) * 100)) : (st.presentCount > 0 ? 100 : 0);
+          const attLabel = st.expectedCount > 0
+            ? `${st.expectedPresentCount}/${st.expectedCount} (${st.attendanceRate}%)`
+            : `${st.presentCount || 0}`;
+          return `
+            <tr>
+              <td>
+                <span class="meeting-title-sm" data-open-detail="${esc(m.id)}">${esc(m.title)}</span>
+                ${m.location ? `<div class="muted" style="font-size:12px">${esc(m.location)}</div>` : ''}
+              </td>
+              <td class="mono">${esc(m.date)} ${esc(m.startTime)}–${esc(m.endTime)}</td>
+              <td>
+                <div class="inline-progress">
+                  <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+                  <span class="tabular">${esc(attLabel)}</span>
+                </div>
+              </td>
+              <td class="tabular">${st.lateCount ? `<span class="pill pill-late">${st.lateCount}</span>` : '<span class="muted">0</span>'}</td>
+              <td>${m.stats && m.stats.minutesUploaded ? `<span class="pill pill-ok">${esc(t('minutesUploaded'))}</span>` : `<span class="pill pill-muted">${esc(t('minutesPending'))}</span>`}</td>
+              <td style="text-align:right"><a class="btn btn-ghost btn-sm" href="/api/meetings/${encodeURIComponent(m.id)}/export.csv?lang=${encodeURIComponent(getLang())}">${icon('download')}<span>CSV</span></a></td>
+            </tr>
+          `;
+        }).join('')
+        : `<tr><td colspan="6" class="empty">${esc(t('emptyFiltered'))}</td></tr>`;
+    } else {
+      const sortKey = state.statsMemberSort;
+      const shownMembers = memberRows
+        .filter((x) => {
+          if (!kw) return true;
+          return `${x.user.name} ${x.user.nameEn || ''} ${x.user.department || ''}`.toLowerCase().includes(kw);
+        })
+        .sort((a, b) => {
+          if (sortKey === 'rate') return b.rate - a.rate || b.joined - a.joined;
+          if (sortKey === 'late') return b.late - a.late || b.joined - a.joined;
+          if (sortKey === 'absent') return b.absent - a.absent || b.joined - a.joined;
+          return b.joined - a.joined || b.rate - a.rate;
+        });
+
+      $('statsMemberTbody').innerHTML = shownMembers.length
+        ? shownMembers.map((x, idx) => `
+          <tr>
+            <td><span class="rank-badge ${idx < 3 ? 'top-' + (idx + 1) : ''}">${idx + 1}</span></td>
+            <td>
+              <span class="person-cell">
+                ${avatarHtml(x.user.name, 'avatar-sm')}
+                <strong>${esc(shortUserName(x.user))}</strong>
+                ${x.user.departed ? `<span class="pill pill-absent">${esc(t('mDeparted'))}</span>` : (!x.user.active ? `<span class="pill pill-closed">${esc(t('mDisabled'))}</span>` : '')}
+              </span>
+            </td>
+            <td>${esc(x.user.department || '-')}</td>
+            <td>
+              <div class="inline-progress">
+                <div class="progress-track"><div class="progress-fill" style="width:${x.rate}%"></div></div>
+                <span class="tabular">${x.rate}%</span>
+              </div>
+            </td>
+            <td class="tabular"><strong>${x.joined}</strong></td>
+            <td class="tabular">${x.ontime}</td>
+            <td class="tabular">${x.late ? `<span class="pill pill-late">${x.late}</span>` : '<span class="muted">0</span>'}</td>
+            <td class="tabular">${x.absent ? `<span class="pill pill-absent">${x.absent}</span>` : '<span class="muted">0</span>'}</td>
+          </tr>
+        `).join('')
+        : `<tr><td colspan="8" class="empty">${esc(t('emptyFiltered'))}</td></tr>`;
+    }
   }
 
   function exportSummaryCsv() {
-    const list = sortedMeetings(meetingsInScope(state.statsScope));
+    const { items, memberRows } = buildStatsData();
     const isEn = getLang() === 'en';
-    const headers = isEn
-      ? ['Title', 'Date', 'Time', 'Room', 'Expected', 'Present', 'OnTime', 'Late', 'Absent', 'AttendanceRate', 'Minutes']
-      : ['会议名称', '日期', '时间', '地点', '应到', '实到', '准时', '迟到', '未到', '出勤率', '纪要状态'];
     const escCell = (v) => {
       let s = String(v == null ? '' : v);
       if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
       if (/[",\r\n]/.test(s)) s = '"' + s.replace(/"/g, '""') + '"';
       return s;
     };
-    const rows = [headers, ...list.map((m) => {
-      const st = m.stats || {};
-      return [
-        m.title, m.date, `${m.startTime}-${m.endTime}`, m.location || '',
-        st.expectedCount || 0, st.presentCount || 0, st.ontimeCount || 0,
-        st.lateCount || 0, st.absentCount || 0,
-        st.attendanceRate != null ? st.attendanceRate + '%' : '-',
-        st.minutesUploaded ? t('minutesUploaded') : t('minutesPending')
-      ];
-    })];
+
+    let rows;
+    let fileName;
+    if (state.statsView === 'members') {
+      const headers = isEn
+        ? ['Name', 'English Name', 'Department', 'Status', 'AttendanceRate', 'Attended', 'OnTime', 'Late', 'Absent']
+        : ['姓名', '英文名', '部门', '在职状态', '出勤率', '参会次数', '准时', '迟到', '未到'];
+      rows = [headers, ...memberRows.map((x) => [
+        x.user.name, x.user.nameEn || '', x.user.department || '',
+        x.user.departed ? t('mDeparted') : (x.user.active ? t('mActive') : t('mDisabled')),
+        x.rate + '%', x.joined, x.ontime, x.late, x.absent
+      ])];
+      fileName = `meetingsign-members-${todayStr()}.csv`;
+    } else {
+      const headers = isEn
+        ? ['Title', 'Date', 'Time', 'Room', 'Expected', 'Present', 'OnTime', 'Late', 'Absent', 'AttendanceRate', 'Minutes']
+        : ['会议名称', '日期', '时间', '地点', '应到', '实到', '准时', '迟到', '未到', '出勤率', '纪要状态'];
+      rows = [headers, ...items.map((x) => {
+        const m = x.meeting;
+        const st = x.stats || {};
+        return [
+          m.title, m.date, `${m.startTime}-${m.endTime}`, m.location || '',
+          st.expectedCount || 0, st.presentCount || 0, st.ontimeCount || 0,
+          st.lateCount || 0, st.absentCount || 0,
+          st.attendanceRate != null ? st.attendanceRate + '%' : '-',
+          m.stats && m.stats.minutesUploaded ? t('minutesUploaded') : t('minutesPending')
+        ];
+      })];
+      fileName = `meetingsign-summary-${todayStr()}.csv`;
+    }
     const csv = '\uFEFF' + rows.map((r) => r.map(escCell).join(',')).join('\r\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `meetingsign-summary-${todayStr()}.csv`;
+    a.download = fileName;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
 
-  /* ------------------------------ Tab 4: 成员管理 ------------------------------ */
+  /* ------------------------------ Tab 4: 成员管理（企微实时同步与离职过滤） ------------------------------ */
 
-  function renderMembersTab() {
-    $('memberTbody').innerHTML = state.users.map((u) => `
-      <tr>
-        <td><span class="person-cell">${avatarHtml(u.name, 'avatar-sm')}<strong>${esc(u.name)}</strong></span></td>
-        <td>${esc(u.nameEn || '-')}</td>
-        <td>${esc(u.department || '-')}</td>
-        <td><span class="pill ${u.role === 'admin' ? 'pill-open' : 'pill-muted'}">${esc(u.role === 'admin' ? t('roleAdmin') : t('roleMember'))}</span></td>
-        <td>${u.wecomUserId ? `<span class="pill pill-ok">${esc(u.wecomUserId)}</span>` : `<span class="muted">${esc(t('unbound'))}</span>`}</td>
-        <td><span class="pill ${u.active ? 'pill-ok' : 'pill-closed'}">${u.active ? t('mActive') : 'Off'}</span></td>
-        <td style="text-align:right;white-space:nowrap">
-          <button type="button" class="btn btn-ghost btn-sm" data-edit-member="${esc(u.id)}">${esc(t('edit'))}</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-reset-pwd="${esc(u.id)}">${esc(t('resetPwd'))}</button>
-          ${u.id !== state.me ? `<button type="button" class="btn btn-danger btn-sm" data-del-member="${esc(u.id)}">${esc(t('delete'))}</button>` : ''}
-        </td>
-      </tr>
-    `).join('');
+  function renderWecomSyncBanner() {
+    const banner = $('wecomSyncBanner');
+    if (!banner) return;
+    banner.classList.toggle('hidden', !state.wecomEnabled);
+    if (!state.wecomEnabled) return;
+
+    const lastAt = Number(state.meta && state.meta.lastWecomSyncAt) || 0;
+    const sum = state.meta && state.meta.lastWecomSyncSummary;
+    const autoMin = Number(state.meta && state.meta.wecomAutoSyncMinutes) || 0;
+
+    $('wecomSyncStatusText').textContent = lastAt
+      ? t('syncWecomLastAt', { time: formatDateTime(lastAt) })
+      : t('syncWecomNever');
+    $('wecomAutoSyncBadge').textContent = autoMin > 0
+      ? t('syncWecomAutoOn', { n: autoMin })
+      : t('syncWecomAutoOff');
+
+    if (sum && sum.error) {
+      $('wecomSyncSubText').innerHTML = `<span class="text-danger">${esc(sum.error)}</span>`;
+    } else if (sum && lastAt) {
+      const extra = sum.filteredInactiveCount
+        ? ` · ${t('wecomOrgFilteredHint', { n: sum.filteredInactiveCount })}`
+        : '';
+      $('wecomSyncSubText').textContent = t('syncWecomSummaryTag', {
+        active: sum.activeWecomCount || 0,
+        departed: sum.departed || 0
+      }) + extra;
+    } else {
+      $('wecomSyncSubText').textContent = '';
+    }
+
+    const btn = $('syncWecomMembersBtn');
+    btn.disabled = state.wecomSyncing;
+    $('syncWecomBtnText').textContent = t(state.wecomSyncing ? 'syncWecomRunning' : 'syncWecomNow');
+    $('syncWecomIcon').classList.toggle('spin-ico', state.wecomSyncing);
   }
 
-  /* ------------------------------ Tab 5: 操作审计 ------------------------------ */
+  function renderMembersTab() {
+    renderWecomSyncBanner();
+
+    const activeCount = state.users.filter((u) => u.active).length;
+    const inactiveCount = state.users.length - activeCount;
+    $('memFilterActiveBtn').innerHTML = `${esc(t('memberFilterActive'))} <span class="seg-count">${activeCount}</span>`;
+    $('memFilterInactiveBtn').innerHTML = `${esc(t('memberFilterInactive'))} <span class="seg-count">${inactiveCount}</span>`;
+    $('memFilterAllBtn').innerHTML = `${esc(t('all'))} <span class="seg-count">${state.users.length}</span>`;
+    document.querySelectorAll('#memberFilterSeg .seg-item').forEach((b) => {
+      b.classList.toggle('active', b.dataset.memfilter === state.memberFilter);
+    });
+
+    const depts = [...new Set(state.users.map((u) => u.department).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+    const deptSelect = $('memberDeptFilter');
+    if (deptSelect) {
+      if (state.memberDept && !depts.includes(state.memberDept)) state.memberDept = '';
+      deptSelect.innerHTML = `<option value="">${esc(t('allDepartments'))}</option>` +
+        depts.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join('');
+      deptSelect.value = state.memberDept;
+    }
+
+    const kw = $('memberSearch') ? $('memberSearch').value.trim().toLowerCase() : '';
+    const shown = state.users.filter((u) => {
+      if (state.memberFilter === 'active' && !u.active) return false;
+      if (state.memberFilter === 'inactive' && u.active) return false;
+      if (state.memberDept && u.department !== state.memberDept) return false;
+      if (kw) {
+        const hay = `${u.name} ${u.nameEn || ''} ${u.department || ''} ${u.wecomUserId || ''}`.toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+
+    const tbody = $('memberTbody');
+    const emptyEl = $('memberEmpty');
+    if (!shown.length) {
+      tbody.innerHTML = '';
+      emptyEl.classList.remove('hidden');
+      emptyEl.innerHTML = emptyStateHtml(t('emptyFiltered'));
+      return;
+    }
+    emptyEl.classList.add('hidden');
+
+    tbody.innerHTML = shown.map((u) => {
+      const statusBadge = u.active
+        ? `<span class="pill pill-ok">${esc(t('mActive'))}</span>`
+        : (u.departed
+          ? `<span class="pill pill-absent" title="${esc(u.departedAt ? formatDateTime(u.departedAt) : '')}">${esc(t('mDeparted'))}</span>`
+          : `<span class="pill pill-closed">${esc(t('mDisabled'))}</span>`);
+      return `
+        <tr class="${u.active ? '' : 'row-dimmed'}">
+          <td>
+            <span class="person-cell">
+              ${avatarHtml(u.name, 'avatar-sm')}
+              <span><strong>${esc(u.name)}</strong>${u.nameEn ? `<div class="muted" style="font-size:11.5px">${esc(u.nameEn)}</div>` : ''}</span>
+            </span>
+          </td>
+          <td>${esc(u.department || '-')}</td>
+          <td><span class="pill ${u.role === 'admin' ? 'pill-violet' : 'pill-muted'}">${esc(u.role === 'admin' ? t('roleAdmin') : t('roleMember'))}</span></td>
+          <td>${u.wecomUserId ? `<span class="pill pill-soft-mono mono">${esc(u.wecomUserId)}</span>` : `<span class="muted">${esc(t('unbound'))}</span>`}</td>
+          <td>${statusBadge}</td>
+          <td style="text-align:right;white-space:nowrap">
+            ${!u.active ? `<button type="button" class="btn btn-soft btn-sm" data-restore-member="${esc(u.id)}">${esc(t('restoreMember'))}</button>` : ''}
+            <button type="button" class="btn btn-ghost btn-sm" data-edit-member="${esc(u.id)}">${esc(t('edit'))}</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-reset-pwd="${esc(u.id)}">${esc(t('resetPwd'))}</button>
+            ${u.id !== state.me ? `<button type="button" class="btn btn-danger btn-sm" data-del-member="${esc(u.id)}">${esc(t('delete'))}</button>` : ''}
+          </td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  /* ------------------------------ Tab 5: 操作审计（重构可读版） ------------------------------ */
+
+  function auditActionMeta(action) {
+    const a = String(action || '');
+    const key = 'act_' + a.replace(/\./g, '_');
+    const label = t(key) !== key ? t(key) : a;
+    if (a.startsWith('checkin.')) return { cat: 'checkin', label, cls: 'pill-ok' };
+    if (a.startsWith('meeting.')) return { cat: 'meeting', label, cls: 'pill-violet' };
+    if (a.startsWith('minutes.') || a === 'wecom.notify.minutes') return { cat: 'minutes', label, cls: 'pill-manual' };
+    if (a.startsWith('user.') || a.startsWith('wecom.members.')) return { cat: 'member', label, cls: 'pill-leave' };
+    if (a.startsWith('wecom.notify.')) return { cat: 'checkin', label, cls: 'pill-pending' };
+    return { cat: 'auth', label, cls: 'pill-muted' };
+  }
+
+  function resolveAuditTarget(a) {
+    const target = String(a.target || '').trim();
+    if (!target) return '-';
+    if (target.startsWith('m_')) {
+      const m = state.meetings.find((x) => x.id === target);
+      if (m) return m.title;
+    }
+    if (target.startsWith('u_')) {
+      const u = state.users.find((x) => x.id === target);
+      if (u) return shortUserName(u);
+    }
+    return target;
+  }
+
+  function formatAuditDetails(details) {
+    let s = String(details || '').trim();
+    if (!s) return '-';
+    s = s.replace(/\((ontime|late|manual|leave)\)/g, (_, st) => `(${t('rec_' + st)})`);
+    s = s.replace(/->\s*(open|pending|closed)\b/g, (_, st) => `→ ${t('st_' + st)}`);
+    return s;
+  }
 
   function renderAuditTab() {
     const tbody = $('auditTbody');
-    if (!state.auditLogs.length) {
+    const emptyEl = $('auditEmpty');
+    const kw = $('auditSearch') ? $('auditSearch').value.trim().toLowerCase() : '';
+    document.querySelectorAll('#auditCatSeg .seg-item').forEach((b) => {
+      b.classList.toggle('active', b.dataset.acat === state.auditCat);
+    });
+
+    const shown = state.auditLogs.slice(0, 300).filter((a) => {
+      const meta = auditActionMeta(a.action);
+      if (state.auditCat !== 'all' && meta.cat !== state.auditCat) return false;
+      if (kw) {
+        const hay = `${a.actorName || ''} ${meta.label} ${resolveAuditTarget(a)} ${formatAuditDetails(a.details)}`.toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+
+    if (!shown.length) {
       tbody.innerHTML = '';
-      $('auditEmpty').classList.remove('hidden');
+      emptyEl.classList.remove('hidden');
       return;
     }
-    $('auditEmpty').classList.add('hidden');
-    tbody.innerHTML = state.auditLogs.slice(0, 200).map((a) => `
-      <tr>
-        <td class="mono" style="white-space:nowrap">${esc(formatDateTime(a.at))}</td>
-        <td>${esc(a.actorName || '-')}</td>
-        <td class="mono">${esc(a.action)}</td>
-        <td class="mono">${esc(a.target || '-')}</td>
-        <td>${esc(a.details || '-')}</td>
-      </tr>
-    `).join('');
+    emptyEl.classList.add('hidden');
+    tbody.innerHTML = shown.map((a) => {
+      const meta = auditActionMeta(a.action);
+      const targetText = resolveAuditTarget(a);
+      const detailsText = formatAuditDetails(a.details);
+      return `
+        <tr>
+          <td class="mono" style="white-space:nowrap">${esc(formatDateTime(a.at))}</td>
+          <td><span class="person-cell">${avatarHtml(a.actorName || 'S', 'avatar-sm')}<span>${esc(a.actorName || '-')}</span></span></td>
+          <td><span class="pill ${meta.cls}">${esc(meta.label)}</span></td>
+          <td>${esc(targetText)}</td>
+          <td class="muted">${esc(detailsText)}</td>
+        </tr>
+      `;
+    }).join('');
   }
 
   /* ------------------------------ 发起/编辑会议弹窗 ------------------------------ */
@@ -969,19 +1609,34 @@
 
   /* ------------------------------ 企微组织架构树弹窗 ------------------------------ */
 
+  async function loadWecomOrg(forceRefresh = false) {
+    $('wecomOrgTree').innerHTML = `<div class="empty">${esc(t('wecomOrgLoading'))}</div>`;
+    if ($('wecomOrgMeta')) $('wecomOrgMeta').textContent = '';
+    const refreshBtn = $('wecomOrgRefreshBtn');
+    if (refreshBtn) refreshBtn.disabled = true;
+    try {
+      state.orgData = await api('GET', '/api/wecom/org' + (forceRefresh ? '?refresh=1' : ''));
+      if ($('wecomOrgMeta') && state.orgData) {
+        const parts = [];
+        if (state.orgData.fetchedAt) parts.push(t('wecomOrgFetchedAt', { time: formatTimeSec(state.orgData.fetchedAt) }));
+        if (state.orgData.filteredInactiveCount) parts.push(t('wecomOrgFilteredHint', { n: state.orgData.filteredInactiveCount }));
+        $('wecomOrgMeta').textContent = parts.join(' · ');
+      }
+      renderOrgTree();
+    } catch (e) {
+      $('wecomOrgTree').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+    } finally {
+      if (refreshBtn) refreshBtn.disabled = false;
+    }
+  }
+
   async function openWecomOrgModal(target) {
     state.orgTarget = target;
     state.orgSelected = new Set();
     $('wecomOrgSearch').value = '';
-    $('wecomOrgTree').innerHTML = `<div class="empty">${esc(t('wecomOrgLoading'))}</div>`;
     $('wecomOrgCount').textContent = t('wecomOrgSelected', { n: 0 });
     openModal('wecomOrgModal');
-    try {
-      state.orgData = await api('GET', '/api/wecom/org');
-      renderOrgTree();
-    } catch (e) {
-      $('wecomOrgTree').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
-    }
+    await loadWecomOrg(false);
   }
 
   function collectNodeUserIds(node) {
@@ -1052,6 +1707,8 @@
       setLang(langBtn.dataset.setlang);
       document.title = t('pageTitle');
       applyI18n();
+      $('pageTitle').textContent = t('nav_' + state.activeTab);
+      if ($('pageSub')) $('pageSub').textContent = t('sub_' + state.activeTab);
       renderFilterSelects();
       updateMeBadge();
       renderAll();
@@ -1166,6 +1823,22 @@
       return;
     }
 
+    const restoreMember = ev.target.closest('[data-restore-member]');
+    if (restoreMember) {
+      api('PATCH', `/api/users/${encodeURIComponent(restoreMember.dataset.restoreMember)}`, { active: true })
+        .then(() => { toast(t('saved')); return refreshData(); })
+        .catch((e) => toast(e.message, true));
+      return;
+    }
+
+    const mineFilterBtn = ev.target.closest('[data-mfilter]');
+    if (mineFilterBtn) {
+      const next = mineFilterBtn.dataset.mfilter;
+      state.mineFilter = (next === 'pending_minutes' && state.mineFilter === 'pending_minutes') ? 'all' : next;
+      renderMineTab();
+      return;
+    }
+
     const editMember = ev.target.closest('[data-edit-member]');
     if (editMember) {
       const u = state.users.find((x) => x.id === editMember.dataset.editMember);
@@ -1277,7 +1950,79 @@
     $('statsScope').querySelectorAll('.seg-item').forEach((b) => b.classList.toggle('active', b === btn));
     renderStatsTab();
   });
+  $('statsDeptFilter').addEventListener('change', (ev) => {
+    state.statsDept = ev.target.value;
+    renderStatsTab();
+  });
+  $('statsViewSeg').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-sview]');
+    if (!btn) return;
+    state.statsView = btn.dataset.sview;
+    $('statsSearch').value = '';
+    renderStatsTab();
+  });
+  $('statsSearch').addEventListener('input', renderStatsTab);
+  $('statsMemberSort').addEventListener('change', (ev) => {
+    state.statsMemberSort = ev.target.value;
+    renderStatsTab();
+  });
+  $('statsOnlyActive').addEventListener('change', (ev) => {
+    state.statsOnlyActive = ev.target.checked;
+    renderStatsTab();
+  });
   $('exportStatsBtn').addEventListener('click', exportSummaryCsv);
+
+  // 我的记录筛选
+  $('mineSearch').addEventListener('input', renderMineTab);
+  $('mineRange').addEventListener('change', renderMineTab);
+
+  // 成员筛选与企微实时同步
+  $('memberFilterSeg').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-memfilter]');
+    if (!btn) return;
+    state.memberFilter = btn.dataset.memfilter;
+    renderMembersTab();
+  });
+  $('memberSearch').addEventListener('input', renderMembersTab);
+  $('memberDeptFilter').addEventListener('change', (ev) => {
+    state.memberDept = ev.target.value;
+    renderMembersTab();
+  });
+  $('syncWecomMembersBtn').addEventListener('click', async () => {
+    if (state.wecomSyncing) return;
+    state.wecomSyncing = true;
+    renderWecomSyncBanner();
+    try {
+      const res = await api('POST', '/api/wecom/sync-members', { addMissing: true, deactivateMissing: true });
+      const sum = res.summary || {};
+      if (res.changed) {
+        toast(t('syncWecomDone', {
+          active: sum.activeWecomCount || 0,
+          added: sum.added || 0,
+          updated: sum.updated || 0,
+          departed: sum.departed || 0
+        }));
+      } else {
+        toast(t('syncWecomNoChange', { active: sum.activeWecomCount || 0 }));
+      }
+      await refreshData();
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      state.wecomSyncing = false;
+      renderWecomSyncBanner();
+    }
+  });
+  $('wecomOrgRefreshBtn').addEventListener('click', () => loadWecomOrg(true));
+
+  // 操作记录筛选
+  $('auditCatSeg').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-acat]');
+    if (!btn) return;
+    state.auditCat = btn.dataset.acat;
+    renderAuditTab();
+  });
+  $('auditSearch').addEventListener('input', renderAuditTab);
 
   // 会议表单
   $('newMeetingBtn').addEventListener('click', () => openMeetingModal(null));
@@ -1514,6 +2259,7 @@
     $('setQrMode').value = state.meta.defaultQrMode || 'dynamic';
     $('setQrRefresh').value = state.meta.defaultQrRefreshSeconds || 60;
     $('setLateGrace').value = state.meta.defaultLateGraceMinutes || 10;
+    if ($('setWecomAutoSync')) $('setWecomAutoSync').value = state.meta.wecomAutoSyncMinutes != null ? state.meta.wecomAutoSyncMinutes : 15;
     openModal('settingsModal');
   });
   $('settingsForm').addEventListener('submit', async (ev) => {
@@ -1522,7 +2268,8 @@
       await api('PATCH', '/api/settings', {
         defaultQrMode: $('setQrMode').value,
         defaultQrRefreshSeconds: Number($('setQrRefresh').value) || 60,
-        defaultLateGraceMinutes: Number($('setLateGrace').value) || 0
+        defaultLateGraceMinutes: Number($('setLateGrace').value) || 0,
+        wecomAutoSyncMinutes: $('setWecomAutoSync') ? (Number($('setWecomAutoSync').value) || 0) : 15
       });
       closeModal('settingsModal');
       toast(t('saved'));

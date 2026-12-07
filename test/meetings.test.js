@@ -124,3 +124,25 @@ test('sanitizeMeeting 与 sanitizeUser 严格脱敏 qrSecret 和 passwordHash', 
   const u = meetings.sanitizeUser({ id: 'u_1', name: 'A', passwordHash: { salt: 'x', hash: 'y' } });
   assert.equal(u.passwordHash, undefined);
 });
+
+test('normalizeStore 持久化离职字段与企微同步元数据并兼容旧数据', () => {
+  const s = meetings.normalizeStore({
+    users: [
+      { id: 'u_1', name: '在职员工', active: true },
+      { id: 'u_2', name: '离职员工', wecomUserId: 'left2', active: false, departed: true, departedAt: 1700000000000 }
+    ],
+    meetings: [],
+    meta: {
+      wecomAutoSyncMinutes: 30,
+      lastWecomSyncAt: 1700000001000,
+      lastWecomSyncSummary: { added: 2, updated: 1, departed: 3, reactivated: 0, activeWecomCount: 25, filteredInactiveCount: 4 }
+    }
+  });
+  assert.equal(s.users[0].departed, false);
+  assert.equal(s.users[1].departed, true);
+  assert.equal(s.users[1].departedAt, 1700000000000);
+  assert.equal(s.meta.wecomAutoSyncMinutes, 30);
+  assert.equal(s.meta.lastWecomSyncAt, 1700000001000);
+  assert.equal(s.meta.lastWecomSyncSummary.departed, 3);
+  assert.equal(s.meta.lastWecomSyncSummary.filteredInactiveCount, 4);
+});

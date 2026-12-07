@@ -229,3 +229,39 @@ test('buildQrAuthUrl uses the official QR endpoint and preserves the callback st
   assert.equal(url.searchParams.get('redirect_uri'), 'https://meet.example.com/api/wecom/cb');
   assert.equal(url.searchParams.get('state'), 'csrf-state');
 });
+
+test('getOrgTree 自动过滤已禁用/已退出离职成员，支持 force 实时穿透缓存，并在无 user/list 权限时降级', async () => {
+  wecom.setConfig({ corpId: 'c', agentId: '1000002', secret: 's', publicBase: 'https://x.com' });
+  getResponses.push({ access_token: 'tok', expires_in: 7200, errcode: 0 });
+  getResponses.push({
+    errcode: 0,
+    department: [
+      { id: 1, parentid: 0, name: '全公司', order: 1 },
+      { id: 2, parentid: 1, name: '研发部', order: 1 }
+    ]
+  });
+  getResponses.push({ errcode: 0, userlist: [] });
+  getResponses.push({
+    errcode: 0,
+    userlist: [
+      { userid: 'active1', name: '张三', alias: 'Sam', status: 1, enable: 1 },
+      { userid: 'unactivated', name: '新人', status: 4, enable: 1 },
+      { userid: 'disabled1', name: '已禁用同事', status: 2, enable: 0 },
+      { userid: 'exited1', name: '已离职同事', status: 5, enable: 1 }
+    ]
+  });
+
+  const org = await wecom.getOrgTree();
+  assert.deepEqual(org.users.map((u) => u.userid).sort(), ['active1', 'unactivated']);
+  assert.equal(org.users.find((u) => u.userid === 'active1').nameEn, 'Sam');
+  assert.equal(org.filteredInactiveCount, 2);
+
+  // force=true 绕过 60 秒缓存重新实时拉取，并验证 user/list 返回 48002 时自动降级 user/simplelist
+  getResponses.push({ errcode: 0, department: [{ id: 1, parentid: 0, name: '全公司' }] });
+  getResponses.push({ errcode: 48002, errmsg: 'api forbidden' });
+  getResponses.push({ errcode: 0, userlist: [{ userid: 'active1', name: '张三' }] });
+  const live = await wecom.getOrgTree({ force: true });
+  assert.deepEqual(live.users.map((u) => u.userid), ['active1']);
+  assert.ok(getCalls.some((u) => u.includes('/cgi-bin/user/simplelist')));
+  wecom.clearOrgCache();
+});

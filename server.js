@@ -113,6 +113,8 @@ const DEFAULT_DATA = () => ({
       wecomUserId: '',
       role: 'admin',
       active: true,
+      departed: false,
+      departedAt: 0,
       createdAt: Date.now()
     }
   ],
@@ -121,6 +123,9 @@ const DEFAULT_DATA = () => ({
     defaultQrMode: 'dynamic',
     defaultQrRefreshSeconds: meetings.DEFAULT_QR_REFRESH_SECONDS,
     defaultLateGraceMinutes: meetings.DEFAULT_LATE_GRACE_MINUTES,
+    wecomAutoSyncMinutes: 15,
+    lastWecomSyncAt: 0,
+    lastWecomSyncSummary: null,
     createdAt: Date.now()
   },
   auditLogs: []
@@ -380,11 +385,11 @@ function escapeHtml(s) {
 function cbPage(msg, ok, redirectUrl = '') {
   const script = redirectUrl ? `<script>location.replace(${JSON.stringify(redirectUrl)});</script>` : '';
   return `<!DOCTYPE html><html lang="zh"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>会议签到台 MeetingSign</title><style>
-body{font-family:"Microsoft YaHei","PingFang SC",sans-serif;background:#F4F1EA;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px;box-sizing:border-box}
-.card{background:#fff;border:1px solid #E4DFD4;border-radius:14px;box-shadow:0 8px 32px rgba(38,51,46,.12);padding:32px 28px;max-width:380px;width:100%;text-align:center}
-h2{color:#1F5C4D;margin:0 0 12px;font-size:18px}p{color:#4C5B54;font-size:14px;line-height:1.7;margin:0}
-a{display:inline-block;margin-top:16px;color:#1F5C4D;font-size:13px;font-weight:600}
-.spin{width:34px;height:34px;border:4px solid #E3EDE8;border-top-color:#1F5C4D;border-radius:50%;margin:0 auto 16px;animation:r 1s linear infinite}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:radial-gradient(60% 55% at 20% 15%,rgba(16,185,129,.12),transparent 70%),#F5F7FA;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px;box-sizing:border-box}
+.card{background:#fff;border:1px solid #E2E8F0;border-radius:16px;box-shadow:0 20px 44px -12px rgba(15,23,42,.14);padding:34px 28px;max-width:380px;width:100%;text-align:center}
+h2{color:#0D7A5F;margin:0 0 12px;font-size:18px;font-weight:700}p{color:#475569;font-size:14px;line-height:1.7;margin:0}
+a{display:inline-block;margin-top:16px;color:#0D7A5F;font-size:13px;font-weight:600;text-decoration:none}
+.spin{width:36px;height:36px;border:3.5px solid #D1FAE5;border-top-color:#0D7A5F;border-radius:50%;margin:0 auto 16px;animation:r .9s linear infinite}
 @keyframes r{to{transform:rotate(360deg)}}</style></head><body><div class="card">
 ${ok ? '<div class="spin"></div><h2>登录成功，正在进入...</h2>' : `<h2>${escapeHtml(msg)}</h2><a href="/">返回首页</a>`}
 </div>${script}</body></html>`;
@@ -419,6 +424,97 @@ function buildDeptNameMap(org) {
   }
   walk(org && org.tree, '');
   return map;
+}
+
+let wecomSyncPromise = null;
+
+async function runWecomMemberSync({ actor = null, trigger = 'manual', addMissing = true, deactivateMissing = true } = {}) {
+  if (!wecom.isConfigured()) throw new Error('wecom not configured');
+  if (wecomSyncPromise) return wecomSyncPromise;
+
+  const task = (async () => {
+    const org = await wecom.getOrgTree({ force: true });
+    const deptMap = buildDeptNameMap(org);
+    const result = users.reconcileWecomMembers(store.users, org.users, deptMap, {
+      now: Date.now(),
+      addMissing,
+      deactivateMissing,
+      updateExisting: true,
+      createUserId: () => uid('u'),
+      createPasswordHash: () => auth.hashPassword(defaultPassword())
+    });
+
+    const summary = {
+      added: result.added.length,
+      updated: result.updated.length,
+      departed: result.departed.length,
+      reactivated: result.reactivated.length,
+      activeWecomCount: result.activeWecomCount,
+      filteredInactiveCount: org.filteredInactiveCount || 0,
+      error: result.skippedReason === 'empty_wecom_org' ? '企微返回空成员列表，已跳过同步以防误操作' : ''
+    };
+    store.meta.lastWecomSyncAt = result.syncedAt;
+    store.meta.lastWecomSyncSummary = summary;
+
+    let backupName = '';
+    if (result.changed) {
+      try { backupName = createBackup('wecom-sync'); } catch (e) { /* 忽略备份异常，继续保存 */ }
+    }
+    if (result.changed || trigger === 'manual') {
+      const detailParts = [
+        `在职 ${summary.activeWecomCount}`,
+        summary.added ? `新增 ${summary.added}` : '',
+        summary.updated ? `更新 ${summary.updated}` : '',
+        summary.departed ? `离职停用 ${summary.departed}` : '',
+        summary.reactivated ? `恢复在职 ${summary.reactivated}` : ''
+      ].filter(Boolean).join(' · ');
+      recordAudit(
+        actor || { id: 'system', name: '系统自动同步' },
+        trigger === 'auto' ? 'wecom.members.auto_sync' : 'wecom.members.sync',
+        '',
+        detailParts || '无变更'
+      );
+    }
+    await flushSave();
+    if (result.changed || trigger === 'manual') {
+      broadcast('changed', {});
+    }
+    return {
+      ok: true,
+      changed: result.changed,
+      skippedReason: result.skippedReason,
+      backupName,
+      summary,
+      added: result.added,
+      updated: result.updated,
+      departed: result.departed,
+      reactivated: result.reactivated,
+      skippedAdmins: result.skippedAdmins,
+      meta: store.meta
+    };
+  })().finally(() => {
+    if (wecomSyncPromise === task) wecomSyncPromise = null;
+  });
+
+  wecomSyncPromise = task;
+  return task;
+}
+
+function maybeRunAutoWecomSync() {
+  if (!store || !wecom.isConfigured()) return;
+  const intervalMin = Number(store.meta && store.meta.wecomAutoSyncMinutes) || 0;
+  if (intervalMin <= 0) return;
+  const lastAt = Number(store.meta && store.meta.lastWecomSyncAt) || 0;
+  if (Date.now() - lastAt < intervalMin * 60 * 1000) return;
+  runWecomMemberSync({ trigger: 'auto', addMissing: true, deactivateMissing: true }).catch((e) => {
+    const errText = formatWecomApiError(e).slice(0, 200);
+    store.meta.lastWecomSyncSummary = Object.assign(
+      { added: 0, updated: 0, departed: 0, reactivated: 0, activeWecomCount: 0, filteredInactiveCount: 0 },
+      store.meta.lastWecomSyncSummary || {},
+      { error: errText }
+    );
+    console.log('[wecom-sync] 自动同步失败:', errText);
+  });
 }
 
 /* ------------------------------ 静态文件 ------------------------------ */
@@ -680,6 +776,8 @@ async function handleApi(req, res, url) {
               wecomUserId: loginMember.wecomUserId,
               role: 'member',
               active: true,
+              departed: false,
+              departedAt: 0,
               passwordHash: auth.hashPassword(defaultPassword()),
               createdAt: Date.now()
             };
@@ -704,14 +802,15 @@ async function handleApi(req, res, url) {
       }
     }
 
-    // 任意已登录员工发起会议时均可从企微组织架构选人
+    // 任意已登录员工发起会议时均可从企微组织架构选人；支持 ?refresh=1 强制实时拉取
     if (parts[2] === 'org' && method === 'GET') {
       const authRes = requireUser(req);
       if (authRes.error) return send(res, authRes.status, { error: authRes.error });
       if (!wecom.isConfigured()) return send(res, 400, { error: 'wecom not configured' });
+      const force = url.searchParams.get('refresh') === '1' || url.searchParams.get('force') === '1';
       let org;
       try {
-        org = await wecom.getOrgTree();
+        org = await wecom.getOrgTree({ force });
       } catch (e) {
         return send(res, 502, { error: formatWecomApiError(e) });
       }
@@ -724,17 +823,42 @@ async function handleApi(req, res, url) {
         tree: org.tree,
         rootId: org.rootId,
         rootUsers: org.rootUsers,
+        fetchedAt: org.fetchedAt || Date.now(),
+        filteredInactiveCount: org.filteredInactiveCount || 0,
         users: org.users.map((item) => {
           const bound = boundByUserid.get(item.userid);
           return {
             userid: item.userid,
             name: item.name,
+            nameEn: item.nameEn || '',
             departmentIds: item.departmentIds,
             bound: !!bound,
-            boundUserId: bound ? bound.id : ''
+            boundUserId: bound ? bound.id : '',
+            boundActive: bound ? !!bound.active : false
           };
         })
       });
+    }
+
+    // 管理员手动一键实时同步企业微信在职成员并自动停用离职同事
+    if (parts[2] === 'sync-members' && method === 'POST') {
+      const authRes = requireUser(req, 'admin');
+      if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+      if (!wecom.isConfigured()) return send(res, 400, { error: 'wecom not configured' });
+      const body = await readJsonBody(req);
+      const addMissing = body.addMissing !== false;
+      const deactivateMissing = body.deactivateMissing !== false;
+      try {
+        const synced = await runWecomMemberSync({
+          actor: authRes.user,
+          trigger: 'manual',
+          addMissing,
+          deactivateMissing
+        });
+        return send(res, 200, synced);
+      } catch (e) {
+        return send(res, 502, { error: formatWecomApiError(e) });
+      }
     }
 
     if (parts[2] === 'ensure-users' && method === 'POST') {
@@ -749,7 +873,7 @@ async function handleApi(req, res, url) {
       const unique = [...new Set(userids)];
       let org;
       try {
-        org = await wecom.getOrgTree();
+        org = await wecom.getOrgTree({ force: Boolean(body.refresh) });
       } catch (e) {
         return send(res, 502, { error: formatWecomApiError(e) });
       }
@@ -761,11 +885,22 @@ async function handleApi(req, res, url) {
       }
       const result = [];
       let createdCount = 0;
+      let updatedCount = 0;
       let backupName = '';
       for (const userid of unique) {
+        const info = orgById.get(userid);
+        const deptName = (info && info.departmentIds && info.departmentIds.length)
+          ? (deptMap.get(info.departmentIds[0]) || '')
+          : '';
         const existing = store.users.find((u) => users.normalizeWecomUserId(u.wecomUserId) === userid);
         if (existing) {
-          result.push({ userid, userId: existing.id, created: false });
+          let dirty = false;
+          if (info && info.name && existing.name !== info.name) { existing.name = info.name.slice(0, 60); dirty = true; }
+          if (info && info.nameEn && existing.nameEn !== info.nameEn) { existing.nameEn = info.nameEn.slice(0, 60); dirty = true; }
+          if (deptName && existing.department !== deptName) { existing.department = deptName.slice(0, 80); dirty = true; }
+          if (existing.departed) { existing.departed = false; existing.departedAt = 0; existing.active = true; dirty = true; }
+          if (dirty) updatedCount += 1;
+          result.push({ userid, userId: existing.id, created: false, updated: dirty });
           continue;
         }
         if (!backupName) {
@@ -773,18 +908,16 @@ async function handleApi(req, res, url) {
             return send(res, 500, { error: 'could not create backup before adding members' });
           }
         }
-        const info = orgById.get(userid);
-        const deptName = (info && info.departmentIds && info.departmentIds.length)
-          ? (deptMap.get(info.departmentIds[0]) || '')
-          : '';
         const user = {
           id: uid('u'),
           name: (info && info.name) || userid,
-          nameEn: '',
+          nameEn: (info && info.nameEn) || '',
           department: deptName,
           wecomUserId: userid,
           role: 'member',
           active: true,
+          departed: false,
+          departedAt: 0,
           passwordHash: auth.hashPassword(defaultPassword()),
           createdAt: Date.now()
         };
@@ -793,11 +926,11 @@ async function handleApi(req, res, url) {
         result.push({ userid, userId: user.id, created: true });
         createdCount += 1;
       }
-      if (createdCount) {
+      if (createdCount || updatedCount) {
         scheduleSave();
         broadcast('changed', {});
       }
-      return send(res, 200, { users: result, createdCount, backupName });
+      return send(res, 200, { users: result, createdCount, updatedCount, backupName });
     }
   }
 
@@ -821,6 +954,8 @@ async function handleApi(req, res, url) {
         wecomUserId,
         role: body.role === 'admin' ? 'admin' : 'member',
         active: body.active !== false,
+        departed: false,
+        departedAt: 0,
         passwordHash: auth.hashPassword(defaultPassword()),
         createdAt: Date.now()
       };
@@ -859,6 +994,10 @@ async function handleApi(req, res, url) {
             return send(res, 400, { error: 'cannot disable last admin' });
           }
           u.active = body.active;
+          if (body.active) {
+            u.departed = false;
+            u.departedAt = 0;
+          }
         }
       }
       recordAudit(authRes.user, 'user.update', u.id, u.name);
@@ -1445,6 +1584,9 @@ async function handleApi(req, res, url) {
     if (typeof body.defaultLateGraceMinutes === 'number') {
       store.meta.defaultLateGraceMinutes = Math.max(0, Math.min(180, Math.round(body.defaultLateGraceMinutes)));
     }
+    if (typeof body.wecomAutoSyncMinutes === 'number') {
+      store.meta.wecomAutoSyncMinutes = Math.max(0, Math.min(1440, Math.round(body.wecomAutoSyncMinutes)));
+    }
     recordAudit(authRes.user, 'settings.update');
     scheduleSave();
     broadcast('changed', {});
@@ -1507,9 +1649,17 @@ server.listen(PORT, () => {
   cacheStatic();
   maybeBackup();
   const timer = setInterval(() => {
-    try { auth.cleanupSessions(); cleanupOauthStates(); } catch (e) { reportRuntimeError('cleanup.scheduler', e); }
+    try {
+      auth.cleanupSessions();
+      cleanupOauthStates();
+      maybeRunAutoWecomSync();
+    } catch (e) { reportRuntimeError('cleanup.scheduler', e); }
   }, 60000);
   timer.unref();
+  if (wecom.isConfigured()) {
+    const bootSync = setTimeout(() => { maybeRunAutoWecomSync(); }, 8000);
+    bootSync.unref();
+  }
   console.log('==============================================');
   console.log('  企业微信会议签到台 MeetingSign 已启动');
   console.log('  本机访问:   http://localhost:' + PORT);

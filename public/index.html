@@ -24,25 +24,31 @@
         <h2 data-i18n="loginHeroTitle">企业微信扫码即签，会后纪要一站归档</h2>
         <p data-i18n="loginHeroDesc">专为日常例会与项目评审打造的轻量签到工作台，大屏实时上墙、防代签动态码与多格式纪要沉淀。</p>
       </div>
-      <ul class="login-feature-list">
-        <li>
-          <span class="login-feature-badge"><svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 17h3v3M20 14v3h-3"/></svg></span>
-          <span data-i18n="loginFeat1">会议室大屏动态防代签码，SSE 毫秒级上墙</span>
-        </li>
-        <li>
-          <span class="login-feature-badge"><svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg></span>
-          <span data-i18n="loginFeat2">企微扫一扫免密直达，自动判定准时与迟到</span>
-        </li>
-        <li>
-          <span class="login-feature-badge"><svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg></span>
-          <span data-i18n="loginFeat3">纪要正文粘贴与多附件上传，一键推送参会人</span>
-        </li>
-      </ul>
+      <div class="login-preview-card">
+        <div class="login-preview-head">
+          <span class="login-live-tag">LIVE WORKSPACE</span>
+          <span class="mono">WeCom · SSE</span>
+        </div>
+        <ul class="login-feature-list">
+          <li>
+            <span class="login-feature-badge"><svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 17h3v3M20 14v3h-3"/></svg></span>
+            <span data-i18n="loginFeat1">会议室大屏动态防代签码，SSE 毫秒级上墙</span>
+          </li>
+          <li>
+            <span class="login-feature-badge"><svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg></span>
+            <span data-i18n="loginFeat2">企微扫一扫免密直达，自动判定准时与迟到</span>
+          </li>
+          <li>
+            <span class="login-feature-badge"><svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg></span>
+            <span data-i18n="loginFeat3">纪要正文粘贴与多附件上传，一键推送参会人</span>
+          </li>
+        </ul>
+      </div>
     </div>
 
     <div class="login-panel">
       <div class="login-panel-top">
-        <span class="pill pill-open">MeetingSign</span>
+        <span class="login-panel-badge">MeetingSign</span>
         <div class="seg lang-seg">
           <button type="button" class="seg-item" data-setlang="zh">中文</button>
           <button type="button" class="seg-item" data-setlang="en">EN</button>
@@ -96,6 +102,7 @@
     </div>
 
     <nav class="nav" id="nav">
+      <div class="nav-group-label" data-i18n="navGroupWorkspace">工作台</div>
       <button class="nav-item active" data-tab="meetings">
         <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5l2.5 2.5L21 15"/></svg>
         <span data-i18n="nav_meetings">会议签到</span>
@@ -108,6 +115,7 @@
         <svg class="ico" viewBox="0 0 24 24"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
         <span data-i18n="nav_stats">统计报表</span>
       </button>
+      <div class="nav-group-label hidden" id="navAdminGroup" data-i18n="navGroupAdmin">组织与治理</div>
       <button class="nav-item hidden" id="navMembers" data-tab="members">
         <svg class="ico" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         <span data-i18n="nav_members">成员管理</span>
@@ -149,7 +157,10 @@
         <button type="button" id="menuBtn" class="icon-btn menu-btn" aria-label="menu">
           <svg class="ico" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
         </button>
-        <h2 id="pageTitle" data-i18n="nav_meetings">会议签到</h2>
+        <div class="topbar-titles">
+          <h2 id="pageTitle" data-i18n="nav_meetings">会议签到</h2>
+          <p id="pageSub" class="topbar-sub" data-i18n="sub_meetings">扫码签到、大屏投屏与会后纪要归档</p>
+        </div>
       </div>
       <div class="topbar-right">
         <button type="button" id="newMeetingBtn" class="btn btn-primary">
@@ -159,7 +170,7 @@
       </div>
     </header>
 
-    <!-- 会议签到主视图 -->
+    <!-- 会议签到主视图（延续原版饱满浮空卡片层次） -->
     <section id="tab-meetings" class="tab active">
       <div id="kpiGrid" class="kpi-grid"></div>
       <div class="card">
@@ -189,47 +200,98 @@
       </div>
     </section>
 
-    <!-- 我的记录 -->
+    <!-- 我的记录（延续饱满卡片容器 + 精简个人概览与时间卡片） -->
     <section id="tab-mine" class="tab">
-      <div id="mineKpiGrid" class="kpi-grid"></div>
+      <div id="mineHeroStrip" class="mine-hero-strip"></div>
       <div class="card">
-        <div class="table-wrap">
-          <table class="table">
-            <thead>
-              <tr>
-                <th data-i18n="colMeeting">会议</th>
-                <th data-i18n="colDate">日期时间</th>
-                <th data-i18n="colStatus">状态</th>
-                <th data-i18n="colTime">签到时间</th>
-                <th data-i18n="colMinutes">纪要</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody id="mineTbody"></tbody>
-          </table>
-          <div id="mineEmpty" class="empty hidden"></div>
+        <div class="toolbar-row">
+          <div class="seg" id="mineFilterSeg">
+            <button type="button" class="seg-item active" data-mfilter="all" data-i18n="mineTabAll">全部</button>
+            <button type="button" class="seg-item" data-mfilter="joined" data-i18n="mineTabJoined">我参会的</button>
+            <button type="button" class="seg-item" data-mfilter="managed" data-i18n="mineTabManaged">我管理的</button>
+            <button type="button" class="seg-item" data-mfilter="minutes" data-i18n="mineTabMinutes">有纪要</button>
+          </div>
+          <div class="toolbar-filters toolbar-filters-compact">
+            <div class="input-icon-wrap">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+              <input id="mineSearch" type="search" class="input" data-i18n-ph="mineSearchPh">
+            </div>
+            <select id="mineRange" class="select">
+              <option value="all" data-i18n="rangeAll">全部时间</option>
+              <option value="month" data-i18n="rangeMonth">本月</option>
+              <option value="3m" data-i18n="range3m">近 3 月</option>
+            </select>
+          </div>
         </div>
+        <div id="mineList" class="mine-list"></div>
+        <div id="mineEmpty" class="empty hidden"></div>
       </div>
     </section>
 
-    <!-- 统计报表 -->
+    <!-- 统计报表（重构：精炼控制栏 + 4张白紫KPI + 轻量SVG图表 + 会议/成员双Tab明细） -->
     <section id="tab-stats" class="tab">
-      <div class="card">
-        <div class="toolbar-row">
+      <div class="stats-head-bar">
+        <div class="stats-head-left">
           <div class="seg" id="statsScope">
             <button type="button" class="seg-item active" data-scope="all" data-i18n="rangeAll">全部时间</button>
             <button type="button" class="seg-item" data-scope="month" data-i18n="rangeMonth">本月</button>
             <button type="button" class="seg-item" data-scope="3m" data-i18n="range3m">近 3 月</button>
             <button type="button" class="seg-item" data-scope="year" data-i18n="rangeYear">今年</button>
           </div>
-          <button type="button" id="exportStatsBtn" class="btn btn-ghost btn-sm">
-            <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
-            <span data-i18n="exportReportCsv">导出统计报表 CSV</span>
-          </button>
+          <select id="statsDeptFilter" class="select stats-dept-select"></select>
         </div>
-        <div id="statsKpiGrid" class="kpi-grid" style="margin-bottom:22px"></div>
-        <h3 style="font-size:15px;font-weight:700;margin-bottom:10px" data-i18n="tableMeetingStats">各场会议出勤与纪要归档明细</h3>
-        <div class="table-wrap" style="margin-bottom:24px">
+        <button type="button" id="exportStatsBtn" class="btn btn-soft btn-sm">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
+          <span id="exportStatsBtnText" data-i18n="exportReportCsv">导出统计报表 CSV</span>
+        </button>
+      </div>
+
+      <div id="statsKpiGrid" class="kpi-grid"></div>
+
+      <div class="stats-viz-grid">
+        <div class="card viz-card">
+          <div class="viz-head">
+            <div>
+              <h3 data-i18n="statsTrendTitle">近期会议出勤趋势</h3>
+              <p class="viz-sub" data-i18n="statsTrendSub">点击柱条可直达会议详情</p>
+            </div>
+            <span id="statsTrendBadge" class="pill pill-muted"></span>
+          </div>
+          <div id="statsTrendChart" class="trend-chart"></div>
+        </div>
+        <div class="card viz-card">
+          <div class="viz-head">
+            <h3 data-i18n="statsDistTitle">签到状态分布</h3>
+          </div>
+          <div id="statsDistChart" class="dist-chart"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="toolbar-row">
+          <div class="seg" id="statsViewSeg">
+            <button type="button" class="seg-item active" data-sview="meetings" id="statsViewMeetingsBtn" data-i18n="statsTabMeetings">按会议明细</button>
+            <button type="button" class="seg-item" data-sview="members" id="statsViewMembersBtn" data-i18n="statsTabMembers">按成员排行</button>
+          </div>
+          <div class="toolbar-filters toolbar-filters-compact">
+            <div class="input-icon-wrap">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+              <input id="statsSearch" type="search" class="input" data-i18n-ph="statsSearchMeetingPh">
+            </div>
+            <select id="statsMemberSort" class="select hidden">
+              <option value="joined" data-i18n="statsSortJoined">按参会次数</option>
+              <option value="rate" data-i18n="statsSortRate">按出勤率</option>
+              <option value="late" data-i18n="statsSortLate">按迟到次数</option>
+              <option value="absent" data-i18n="statsSortAbsent">按未到次数</option>
+            </select>
+            <label id="statsOnlyActiveWrap" class="checkbox-row checkbox-pill hidden">
+              <input id="statsOnlyActive" type="checkbox" checked>
+              <span data-i18n="statsOnlyActive">仅看在职成员</span>
+            </label>
+          </div>
+        </div>
+
+        <div id="statsMeetingsPane" class="table-wrap">
           <table class="table">
             <thead>
               <tr>
@@ -244,14 +306,16 @@
             <tbody id="statsMeetingTbody"></tbody>
           </table>
         </div>
-        <h3 style="font-size:15px;font-weight:700;margin-bottom:10px" data-i18n="tableMemberStats">成员签到统计排行</h3>
-        <div class="table-wrap">
+
+        <div id="statsMembersPane" class="table-wrap hidden">
           <table class="table">
             <thead>
               <tr>
+                <th data-i18n="colRank">排名</th>
                 <th data-i18n="colPerson">姓名</th>
                 <th data-i18n="colDept">部门 / 单位</th>
-                <th data-i18n="colJoined">参会次数</th>
+                <th data-i18n="colAttendRate">出勤率</th>
+                <th data-i18n="colJoined">参会</th>
                 <th data-i18n="colOntime">准时</th>
                 <th data-i18n="colLateCount">迟到</th>
                 <th data-i18n="colAbsentCount">未到</th>
@@ -263,13 +327,37 @@
       </div>
     </section>
 
-    <!-- 成员管理（仅管理员） -->
+    <!-- 成员管理（仅管理员 · 升级企微实时同步与离职筛选） -->
     <section id="tab-members" class="tab">
+      <div id="wecomSyncBanner" class="sync-banner hidden">
+        <div class="sync-banner-info">
+          <div class="sync-banner-title">
+            <span class="sync-dot"></span>
+            <span id="wecomSyncStatusText"></span>
+            <span id="wecomAutoSyncBadge" class="pill pill-muted"></span>
+          </div>
+          <div id="wecomSyncSubText" class="sync-banner-sub"></div>
+        </div>
+        <button type="button" id="syncWecomMembersBtn" class="btn btn-primary btn-sm">
+          <svg class="ico ico-sm" id="syncWecomIcon" viewBox="0 0 24 24"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+          <span id="syncWecomBtnText" data-i18n="syncWecomNow">立即同步企微成员</span>
+        </button>
+      </div>
+
       <div class="card">
         <div class="toolbar-row">
-          <h3 style="font-size:16px;font-weight:700" data-i18n="membersTitle">团队成员</h3>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button type="button" id="importWecomMemberBtn" class="btn btn-ghost btn-sm hidden" data-i18n="importFromWecom">从企微组织架构导入</button>
+          <div class="seg" id="memberFilterSeg">
+            <button type="button" class="seg-item active" data-memfilter="active" id="memFilterActiveBtn" data-i18n="memberFilterActive">在职成员</button>
+            <button type="button" class="seg-item" data-memfilter="inactive" id="memFilterInactiveBtn" data-i18n="memberFilterInactive">已离职 / 停用</button>
+            <button type="button" class="seg-item" data-memfilter="all" id="memFilterAllBtn" data-i18n="all">全部</button>
+          </div>
+          <div class="toolbar-filters toolbar-filters-compact">
+            <div class="input-icon-wrap">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+              <input id="memberSearch" type="search" class="input" data-i18n-ph="memberSearchPh">
+            </div>
+            <select id="memberDeptFilter" class="select"></select>
+            <button type="button" id="importWecomMemberBtn" class="btn btn-soft btn-sm hidden" data-i18n="importFromWecom">从企微导入</button>
             <button type="button" id="addMemberBtn" class="btn btn-primary btn-sm">
               <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
               <span data-i18n="addMember">添加成员</span>
@@ -281,33 +369,48 @@
             <thead>
               <tr>
                 <th data-i18n="mName">姓名</th>
-                <th data-i18n="mNameEn">英文名</th>
-                <th data-i18n="mDept">部门</th>
+                <th data-i18n="mDeptCol">部门</th>
                 <th data-i18n="mRole">角色</th>
                 <th>WeCom</th>
-                <th data-i18n="mActive">启用</th>
+                <th data-i18n="colStatus">状态</th>
                 <th></th>
               </tr>
             </thead>
             <tbody id="memberTbody"></tbody>
           </table>
+          <div id="memberEmpty" class="empty hidden"></div>
         </div>
       </div>
     </section>
 
-    <!-- 操作记录（仅管理员） -->
+    <!-- 操作记录（仅管理员 · 重构为可读动作标签 + 分类筛选 + 搜索） -->
     <section id="tab-audit" class="tab">
       <div class="card">
-        <div class="toolbar-row"><h3 style="font-size:16px;font-weight:700" data-i18n="auditTitle">操作审计记录</h3></div>
+        <div class="toolbar-row">
+          <div class="seg" id="auditCatSeg">
+            <button type="button" class="seg-item active" data-acat="all" data-i18n="auditCatAll">全部</button>
+            <button type="button" class="seg-item" data-acat="checkin" data-i18n="auditCatCheckin">签到</button>
+            <button type="button" class="seg-item" data-acat="meeting" data-i18n="auditCatMeeting">会议</button>
+            <button type="button" class="seg-item" data-acat="minutes" data-i18n="auditCatMinutes">纪要</button>
+            <button type="button" class="seg-item" data-acat="member" data-i18n="auditCatMember">成员与同步</button>
+            <button type="button" class="seg-item" data-acat="auth" data-i18n="auditCatAuth">登录与系统</button>
+          </div>
+          <div class="toolbar-filters toolbar-filters-compact">
+            <div class="input-icon-wrap">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+              <input id="auditSearch" type="search" class="input" data-i18n-ph="auditSearchPh">
+            </div>
+          </div>
+        </div>
         <div class="table-wrap">
           <table class="table">
             <thead>
               <tr>
                 <th data-i18n="auditTime">时间</th>
                 <th data-i18n="auditActor">操作人</th>
-                <th data-i18n="auditAction">动作</th>
-                <th data-i18n="auditTarget">对象</th>
-                <th data-i18n="auditDetails">详情</th>
+                <th data-i18n="auditAction">操作类型</th>
+                <th data-i18n="auditTarget">关联对象</th>
+                <th data-i18n="auditDetails">说明</th>
               </tr>
             </thead>
             <tbody id="auditTbody"></tbody>
@@ -599,9 +702,14 @@
       <button type="button" class="icon-btn" data-close="wecomOrgModal"><svg class="ico" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
     </div>
     <p class="field-hint" style="margin-bottom:10px" data-i18n="wecomOrgHint"></p>
-    <div class="form-row">
-      <input id="wecomOrgSearch" type="search" class="input" data-i18n-ph="wecomOrgSearchPh">
+    <div class="form-row" style="align-items:center">
+      <input id="wecomOrgSearch" type="search" class="input grow" data-i18n-ph="wecomOrgSearchPh">
+      <button type="button" id="wecomOrgRefreshBtn" class="btn btn-soft btn-sm">
+        <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+        <span data-i18n="wecomOrgRefresh">实时刷新</span>
+      </button>
     </div>
+    <p id="wecomOrgMeta" class="field-hint" style="margin:-6px 0 8px"></p>
     <div id="wecomOrgTree" class="org-tree"></div>
     <div class="modal-foot">
       <span id="wecomOrgCount" class="field-hint"></span>
@@ -756,6 +864,12 @@
         <label class="field">
           <span data-i18n="defaultLateGrace">默认迟到宽限分钟数</span>
           <input id="setLateGrace" type="number" class="input" min="0" max="180" step="5">
+        </label>
+      </div>
+      <div class="form-row">
+        <label class="field grow">
+          <span data-i18n="wecomAutoSyncMinutes">企微成员自动同步间隔（分钟，0 为关闭）</span>
+          <input id="setWecomAutoSync" type="number" class="input" min="0" max="1440" step="5">
         </label>
       </div>
       <div class="modal-foot">

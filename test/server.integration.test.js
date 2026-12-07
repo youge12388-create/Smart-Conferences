@@ -262,4 +262,17 @@ test('完整业务闭环：全员建会、权限边界、动态二维码防代�
   const delRes = await api('DELETE', `/api/meetings/${meetingId}`, { cookie: alice.cookie });
   assert.equal(delRes.status, 200);
   assert.equal(fs.existsSync(path.join(tempDir, 'data', 'uploads', meetingId)), false);
+
+  // 13. 企微同步接口权限边界与自动同步间隔设置
+  const nonAdminSync = await api('POST', '/api/wecom/sync-members', { cookie: alice.cookie, body: {} });
+  assert.equal(nonAdminSync.status, 403);
+  const adminSyncUnconfigured = await api('POST', '/api/wecom/sync-members', { cookie: admin.cookie, body: {} });
+  assert.equal(adminSyncUnconfigured.status, 400);
+
+  const setRes = await api('PATCH', '/api/settings', {
+    cookie: admin.cookie,
+    body: { wecomAutoSyncMinutes: 20 }
+  });
+  assert.equal(setRes.status, 200);
+  assert.equal(setRes.json.meta.wecomAutoSyncMinutes, 20);
 });
