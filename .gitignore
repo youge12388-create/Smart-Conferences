@@ -5,4 +5,5 @@ config.json
 # 运行时
 node_modules/
 runtime/
+dist/
 *.log

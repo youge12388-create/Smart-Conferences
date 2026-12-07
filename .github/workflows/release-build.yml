@@ -1,0 +1,150 @@
+name: Build and Release MeetingSign
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-release:
+    name: Test, Package & Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Syntax check
+        run: |
+          node --check server.js
+          for f in lib/*.js public/*.js scripts/*.js; do
+            node --check "$f"
+          done
+
+      - name: Run automated tests
+        run: node --test test/*.test.js
+
+      - name: Build production tarball (excluding data & config.json)
+        id: pkg
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BUILD_TIME="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          STAGE_DIR="dist/stage"
+          OUT_DIR="dist/out"
+
+          rm -rf dist
+          mkdir -p "$STAGE_DIR" "$OUT_DIR"
+
+          cp server.js package.json start.sh start.bat config.example.json LICENSE README.md "$STAGE_DIR/"
+          cp -r lib public scripts "$STAGE_DIR/"
+
+          # 防御性清理：确保构建产物绝不包含运行时数据或本地密钥
+          rm -rf "$STAGE_DIR/data" "$STAGE_DIR/config.json"
+
+          BUILD_TIME="$BUILD_TIME" node -e '
+            const fs = require("fs");
+            const info = {
+              repository: process.env.GITHUB_REPOSITORY,
+              ref: process.env.GITHUB_REF_NAME,
+              commit: process.env.GITHUB_SHA,
+              shortSha: (process.env.GITHUB_SHA || "").slice(0, 7),
+              runId: process.env.GITHUB_RUN_ID,
+              runNumber: process.env.GITHUB_RUN_NUMBER,
+              builtAt: process.env.BUILD_TIME
+            };
+            fs.writeFileSync("dist/stage/build-info.json", JSON.stringify(info, null, 2) + "\n", "utf8");
+          '
+
+          TAR_VERSIONED="meetingsign-${SHORT_SHA}.tar.gz"
+          TAR_LATEST="meetingsign-latest.tar.gz"
+
+          tar -czf "$OUT_DIR/$TAR_VERSIONED" -C "$STAGE_DIR" .
+          cp "$OUT_DIR/$TAR_VERSIONED" "$OUT_DIR/$TAR_LATEST"
+
+          (cd "$OUT_DIR" && sha256sum "$TAR_VERSIONED" "$TAR_LATEST" > SHA256SUMS.txt)
+          ls -lh "$OUT_DIR"
+
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "tar_versioned=$TAR_VERSIONED" >> "$GITHUB_OUTPUT"
+          echo "tar_latest=$TAR_LATEST" >> "$GITHUB_OUTPUT"
+          echo "built_at=$BUILD_TIME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: meetingsign-${{ steps.pkg.outputs.short_sha }}
+          path: dist/out/*
+          retention-days: 30
+
+      - name: Publish or update GitHub Release (latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHORT_SHA="${{ steps.pkg.outputs.short_sha }}"
+          TAR_VERSIONED="${{ steps.pkg.outputs.tar_versioned }}"
+          TAR_LATEST="${{ steps.pkg.outputs.tar_latest }}"
+          BUILT_AT="${{ steps.pkg.outputs.built_at }}"
+
+          NOTES_FILE="dist/release-notes.md"
+          BUILD_SHORT_SHA="$SHORT_SHA" \
+          BUILD_TAR_VERSIONED="$TAR_VERSIONED" \
+          BUILD_TAR_LATEST="$TAR_LATEST" \
+          BUILD_BUILT_AT="$BUILT_AT" \
+          node -e '
+            const fs = require("fs");
+            const notes = [
+              "## MeetingSign 云端构建产物",
+              "",
+              `- **Commit**: \`${process.env.BUILD_SHORT_SHA}\` (${process.env.GITHUB_SHA})`,
+              `- **分支**: \`${process.env.GITHUB_REF_NAME}\``,
+              `- **构建时间 (UTC)**: ${process.env.BUILD_BUILT_AT}`,
+              "- **测试状态**: 语法检查 + `node --test test/*.test.js` 全部通过",
+              "- **安全说明**: 产物仅包含运行源码与静态资源，不含 `data/` 与 `config.json`，宝塔解压覆盖不会破坏线上数据与配置。",
+              "",
+              "### 产物清单",
+              `- \`${process.env.BUILD_TAR_LATEST}\`（固定文件名，便于宝塔一键更新）`,
+              `- \`${process.env.BUILD_TAR_VERSIONED}\`（带 Commit SHA，便于版本留存与回滚）`,
+              "- `SHA256SUMS.txt`"
+            ].join("\n") + "\n";
+            fs.writeFileSync("dist/release-notes.md", notes, "utf8");
+          '
+
+          if gh release view latest >/dev/null 2>&1; then
+            # 清理旧的带版本号 tarball，保留清晰的最新产物与校验和
+            OLD_ASSETS="$(gh release view latest --json assets --jq '.assets[].name' | grep '^meetingsign-[0-9a-f]\{7\}\.tar\.gz$' || true)"
+            for asset in $OLD_ASSETS; do
+              if [ "$asset" != "$TAR_VERSIONED" ]; then
+                gh release delete-asset latest "$asset" --yes || true
+              fi
+            done
+            gh release upload latest \
+              "dist/out/$TAR_LATEST" \
+              "dist/out/$TAR_VERSIONED" \
+              "dist/out/SHA256SUMS.txt" \
+              --clobber
+            gh release edit latest \
+              --target "$GITHUB_SHA" \
+              --title "MeetingSign Latest (${SHORT_SHA})" \
+              --notes-file "$NOTES_FILE"
+          else
+            gh release create latest \
+              "dist/out/$TAR_LATEST" \
+              "dist/out/$TAR_VERSIONED" \
+              "dist/out/SHA256SUMS.txt" \
+              --target "$GITHUB_SHA" \
+              --title "MeetingSign Latest (${SHORT_SHA})" \
+              --notes-file "$NOTES_FILE"
+          fi
