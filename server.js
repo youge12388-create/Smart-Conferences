@@ -1,12 +1,8 @@
 #!/usr/bin/env node
 /**
- * MeetingBoard 会议排班台 - 零依赖轻量服务端
- * Node.js 内置模块实现 HTTP 服务、JSON 存储、SSE 广播与开会提醒。
- * 无任何第三方依赖，内存占用低，适合资源有限的服务器。
- *
- * v3 新增：账号密码登录（用户名=成员姓名，scrypt 哈希）、
- * 服务端会话（httpOnly cookie）、企业微信 OAuth 免密登录（统一账户）、
- * 未登录 bootstrap 只返回公开信息、登录/登出/改密/管理员重置密码。
+ * MeetingSign 企业微信会议签到台 - 零依赖轻量服务端
+ * Node.js 内置模块实现 HTTP 服务、JSON 存储、纪要附件管理、SSE 实时广播与企微自建应用接入。
+ * 无任何第三方依赖，支持桌面管理台 + 会议室投屏签到码 + 手机企微扫码签到 + 手动上传会议纪要。
  */
 'use strict';
 
@@ -16,30 +12,29 @@ const path = require('path');
 const os = require('os');
 const zlib = require('zlib');
 const crypto = require('crypto');
-const dates = require('./lib/dates');
-const meeting = require('./lib/meeting');
+
 const auth = require('./lib/auth');
 const users = require('./lib/users');
-const wecomSync = require('./lib/wecom-sync');
 const wecom = require('./lib/wecom');
-const mail = require('./lib/mail');
 const audit = require('./lib/audit');
-const reminderState = require('./lib/reminder-state');
 const runtimeAlerts = require('./lib/runtime-alerts');
+const qrcode = require('./lib/qrcode');
+const meetings = require('./lib/meetings');
+const uploads = require('./lib/uploads');
 
 const ROOT = __dirname;
 const DATA_DIR = path.join(ROOT, 'data');
 const DATA_FILE = path.join(DATA_DIR, 'data.json');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const PORT = parseInt(process.env.PORT || '3000', 10);
-const DEFAULT_PASSWORD = 'mb@123456';
+const DEFAULT_PASSWORD = 'ms@123456';
 
 /* ------------------------------ 配置文件 ------------------------------ */
 
 let CONFIG = {
   wecom: { corpId: '', agentId: '', secret: '', publicBase: '' },
-  mail: { host: '', port: 465, secure: true, user: '', pass: '', from: '' },
   alerts: { wecomRobotWebhook: '' },
   auth: { defaultPassword: DEFAULT_PASSWORD }
 };
@@ -55,11 +50,10 @@ function loadConfig() {
       const file = JSON.parse(fs.readFileSync(p, 'utf8'));
       CONFIG = Object.assign({}, CONFIG, file);
     } catch (e) {
-      console.log('[config] config.json 解析失败，使用默认配置（企微/邮件未启用）');
+      console.log('[config] config.json 解析失败，使用默认配置（企业微信未启用）');
     }
   }
   wecom.setConfig(CONFIG.wecom || null);
-  mail.setConfig(CONFIG.mail || null);
   runtimeAlerts.setConfig(CONFIG.alerts || null);
 }
 
@@ -69,13 +63,27 @@ function reportRuntimeError(scope, error) {
   return sendRuntimeAlert(scope, error);
 }
 
-// OAuth state 防 CSRF（内存态，10 分钟有效）
+/* ------------------------------ OAuth State ------------------------------ */
+
+function sanitizeReturnTo(value) {
+  const s = String(value || '').trim();
+  if (!s || !s.startsWith('/') || s.startsWith('//') || /[\r\n\\]/.test(s)) return '/';
+  return s.slice(0, 512);
+}
+
+// OAuth state 防 CSRF，并记录登录后回跳地址（内存态，10 分钟有效）
 const oauthStates = new Map();
-function newOauthState(bindUserId = '', mode = 'oauth') {
-  const state = crypto.randomBytes(8).toString('hex');
-  oauthStates.set(state, { expiresAt: Date.now() + 10 * 60 * 1000, bindUserId, mode });
+function newOauthState({ bindUserId = '', mode = 'oauth', returnTo = '/' } = {}) {
+  const state = crypto.randomBytes(10).toString('hex');
+  oauthStates.set(state, {
+    expiresAt: Date.now() + 10 * 60 * 1000,
+    bindUserId: String(bindUserId || ''),
+    mode: mode === 'qr' ? 'qr' : 'oauth',
+    returnTo: sanitizeReturnTo(returnTo)
+  });
   return state;
 }
+
 function consumeOauthState(state) {
   const entry = state && oauthStates.get(state);
   if (!entry || entry.expiresAt < Date.now()) {
@@ -86,69 +94,62 @@ function consumeOauthState(state) {
   return entry;
 }
 
-// 管理员同步预览仅保存在内存中，10 分钟失效，避免浏览器提交任意 userid。
-const wecomSyncPreviews = new Map();
-function createWecomSyncPreview(userId, entries) {
-  const id = crypto.randomBytes(16).toString('hex');
-  wecomSyncPreviews.set(id, {
-    userId,
-    expiresAt: Date.now() + 10 * 60 * 1000,
-    wecomUserIds: new Set(entries.map((entry) => entry.wecomUserId))
-  });
-  return id;
-}
-function getWecomSyncPreview(id, userId) {
-  const preview = wecomSyncPreviews.get(id);
-  if (!preview || preview.userId !== userId || preview.expiresAt < Date.now()) {
-    wecomSyncPreviews.delete(id);
-    return null;
+function cleanupOauthStates(now = Date.now()) {
+  for (const [k, v] of oauthStates) {
+    if (v.expiresAt < now) oauthStates.delete(k);
   }
-  return preview;
 }
-
-/* ------------------------------ 默认数据 ------------------------------ */
-
-const DEFAULT_TIMEZONE = meeting.DEFAULT_TIMEZONE;
-const TIMEZONES = meeting.TIMEZONES;
-
-const DEFAULT_DATA = () => ({
-  version: 2,
-  users: [
-    { id: 'u_admin', name: '管理员', nameEn: 'Admin', role: 'admin', active: true, offDays: [], createdAt: Date.now() }
-  ],
-  meetings: [],
-  dictionaries: JSON.parse(JSON.stringify(meeting.DEFAULT_DICTIONARIES)),
-  meta: { reminderMinutes: 10, reminderSound: true, timezone: DEFAULT_TIMEZONE, createdAt: Date.now() },
-  auditLogs: []
-});
 
 /* ------------------------------ 数据存取 ------------------------------ */
 
+const DEFAULT_DATA = () => ({
+  version: meetings.STORE_VERSION,
+  users: [
+    {
+      id: 'u_admin',
+      name: '管理员',
+      nameEn: 'Admin',
+      department: '',
+      wecomUserId: '',
+      role: 'admin',
+      active: true,
+      createdAt: Date.now()
+    }
+  ],
+  meetings: [],
+  meta: {
+    defaultQrMode: 'dynamic',
+    defaultQrRefreshSeconds: meetings.DEFAULT_QR_REFRESH_SECONDS,
+    defaultLateGraceMinutes: meetings.DEFAULT_LATE_GRACE_MINUTES,
+    createdAt: Date.now()
+  },
+  auditLogs: []
+});
+
 let store = null;
 
-function ensureDataFile() {
+function ensureDataDirs() {
   if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
   if (!fs.existsSync(DATA_FILE)) {
-    const init = DEFAULT_DATA();
-    fs.writeFileSync(DATA_FILE, JSON.stringify(init, null, 2), 'utf8');
+    fs.writeFileSync(DATA_FILE, JSON.stringify(DEFAULT_DATA(), null, 2), 'utf8');
   }
 }
 
-// 将任意形状（含 v1 旧数据 / 导入备份）规整为 v2
-function normalizeStore(raw) { return meeting.normalizeStore(raw); }
-
 function loadData() {
-  ensureDataFile();
+  ensureDataDirs();
   let raw = null;
   try {
     raw = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
   } catch (e) {
     raw = DEFAULT_DATA();
   }
-  store = normalizeStore(raw);
+  store = meetings.normalizeStore(raw);
+  if (!store.users.length) {
+    store.users = DEFAULT_DATA().users;
+  }
 }
 
-// 为没有密码的成员补默认密码哈希（登录前提；导入后也需调用）
 function ensurePasswordHashes() {
   const def = defaultPassword();
   for (const u of store.users) {
@@ -158,24 +159,22 @@ function ensurePasswordHashes() {
   }
 }
 
-/* ------------------------------ 自动备份 ------------------------------ */
+/* ------------------------------ 自动备份与写盘 ------------------------------ */
 
 let lastBackupAt = 0;
-
 function pad(n) { return String(n).padStart(2, '0'); }
 
 function createBackup(label = '') {
   if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
   const safeLabel = /^[a-z0-9-]+$/i.test(label) ? '-' + label : '';
   const t = new Date();
-  const name = `meetingboard${safeLabel}-${t.getFullYear()}${pad(t.getMonth() + 1)}${pad(t.getDate())}-${pad(t.getHours())}${pad(t.getMinutes())}${pad(t.getSeconds())}-${Date.now() % 1000}.json`;
+  const name = `meetingsign${safeLabel}-${t.getFullYear()}${pad(t.getMonth() + 1)}${pad(t.getDate())}-${pad(t.getHours())}${pad(t.getMinutes())}${pad(t.getSeconds())}-${Date.now() % 1000}.json`;
   fs.copyFileSync(DATA_FILE, path.join(BACKUP_DIR, name));
   const files = fs.readdirSync(BACKUP_DIR).filter((f) => f.endsWith('.json')).sort();
   while (files.length > 20) fs.unlinkSync(path.join(BACKUP_DIR, files.shift()));
   return name;
 }
 
-// 每小时至多一次滚动备份，保留最近 20 份
 function maybeBackup() {
   const now = Date.now();
   if (now - lastBackupAt < 60 * 60 * 1000) return;
@@ -187,9 +186,6 @@ function maybeBackup() {
   }
 }
 
-/* ------------------------------ 写盘 ------------------------------ */
-
-// 串行化写入，防抖 300ms，原子替换 + 自动备份
 let saveTimer = null;
 let saveChain = Promise.resolve();
 
@@ -204,10 +200,9 @@ function scheduleSave() {
       fs.renameSync(tmp, DATA_FILE);
       maybeBackup();
     });
-  }, 300);
+  }, 250);
 }
 
-// 同步写入用于管理员确认的企微绑定：先完成备份，再原子落盘后才返回成功。
 function flushSave() {
   if (saveTimer) {
     clearTimeout(saveTimer);
@@ -243,18 +238,17 @@ function clearSessionCookie() {
   return `${auth.COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
 }
 
-// 登录校验：从会话 cookie 取当前用户；role 为 'admin' 时要求管理员
 function requireUser(req, role) {
   const token = parseCookies(req)[auth.COOKIE_NAME];
   const u = auth.sessionUser(token, store.users);
-  if (!u) return { error: 'login required', token: null };
-  if (role === 'admin' && u.role !== 'admin') return { error: 'permission denied', token };
+  if (!u) return { error: 'login required', status: 401, token: null };
+  if (role === 'admin' && u.role !== 'admin') return { error: 'permission denied', status: 403, token };
   return { user: u, token };
 }
 
 /* ------------------------------ SSE 广播 ------------------------------ */
 
-const clients = new Set(); // { res, written }
+const clients = new Set();
 
 function broadcast(event, payload) {
   const data = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
@@ -262,157 +256,6 @@ function broadcast(event, payload) {
     try { c.res.write(data); } catch (e) { clients.delete(c); }
   }
 }
-
-/* ------------------------------ 提醒调度 ------------------------------ */
-
-// 已提醒集合：key = meetingId|YYYY-MM-DD。48 小时后自动释放，避免长期运行累积。
-const notified = reminderState.createDeliveryTracker();
-
-// 到点二次提醒（会议开始时提醒未确认参会人）：当前已暂停，需恢复时改为 true
-const ASK_REMINDER_ENABLED = false;
-
-function escapeCardText(value) {
-  return String(value || '').replace(/[&<>]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch]));
-}
-
-function meetingTargetUrl(m) {
-  return m.meetingUrl || (CONFIG.wecom && CONFIG.wecom.publicBase) || '';
-}
-
-function pushToTargets(targets, content, card) {
-  if (wecom.isConfigured()) {
-    const wecomIds = targets.map((u) => u.wecomUserId).filter(Boolean);
-    if (wecomIds.length) {
-      const sendMessage = card ? wecom.sendTextCardMessage(wecomIds, card) : wecom.sendTextMessage(wecomIds, content);
-      sendMessage.catch((e) => { reportRuntimeError('wecom.message', e); });
-    }
-  }
-  if (mail.isConfigured()) {
-    const emails = targets.map((u) => u.email).filter(Boolean);
-    if (emails.length) {
-      mail.sendMail(emails, `【会议提醒】${content.split('\n')[0]}`, content).catch((e) => {
-        reportRuntimeError('mail.reminder', e);
-      });
-    }
-  }
-}
-
-function checkReminders() {
-  const minutes = store.meta.reminderMinutes || 10;
-  const now = new Date();
-  notified.prune(now.getTime());
-  for (const m of store.meetings) {
-    if (m.status === 'cancelled') continue;
-    const occ = dates.nextOccurrence(m, now);
-    if (!occ) continue;
-    const diffMin = (occ.getTime() - now.getTime()) / 60000;
-    if (diffMin >= 0 && diffMin <= minutes) {
-      const key = `${m.id}|${dates.toDateStr(occ)}`;
-      if (!notified.has(key, now.getTime())) {
-        notified.mark(key, now.getTime());
-        broadcast('reminder', {
-          meeting: m,
-          occurrence: dates.toDateStr(occ),
-          minutesBefore: Math.round(diffMin),
-          reminderMinutes: minutes
-        });
-        const minutesLeft = Math.max(1, Math.round(diffMin));
-        const content =
-          `【会前准备提醒 / Meeting Preparation】\n` +
-          `${m.title}\n` +
-          `会议将在 ${minutesLeft} 分钟后开始 / Starts in ${minutesLeft} min\n` +
-          `时间 Time: ${dates.toDateStr(occ)} ${m.start}-${m.end}\n` +
-          (m.country ? `市场 Market: ${m.country}\n` : '') +
-          (m.channel ? `渠道 Channel: ${m.channel}\n` : '') +
-          `请提前准备会议资料并安排好时间 / Please prepare your materials and schedule.`;
-        const card = {
-          title: `会议将在 ${minutesLeft} 分钟后开始`,
-          description: `<div class="gray">会前准备温馨提醒 / Meeting Preparation</div><div class="normal">${escapeCardText(m.title)}<br>${escapeCardText(dates.toDateStr(occ))} ${escapeCardText(m.start)}-${escapeCardText(m.end)}</div><div class="highlight">请提前准备会议资料并安排好时间</div>`,
-          url: meetingTargetUrl(m),
-          buttonText: '进入会议'
-        };
-        const targets = (m.employeeIds || []).map((id) => store.users.find((u) => u.id === id)).filter(Boolean);
-        pushToTargets(targets, content, card);
-      }
-    }
-    if (ASK_REMINDER_ENABLED && diffMin <= 0 && diffMin > -10) {
-      const askKey = `${m.id}|${dates.toDateStr(occ)}|ask`;
-      if (!notified.has(askKey, now.getTime())) {
-        const unconfirmed = (m.employeeIds || []).filter((id) => !m.confirmations || m.confirmations[id] !== 'yes');
-        if (unconfirmed.length) {
-          notified.mark(askKey, now.getTime());
-          const content =
-            `【会议开始 / Meeting Starting】\n` +
-            `${m.title}\n` +
-            `时间 Time: ${dates.toDateStr(occ)} ${m.start}-${m.end}\n` +
-            `请到排班台确认是否参加 / Please confirm attendance in MeetingBoard`;
-          const targets = unconfirmed.map((id) => store.users.find((u) => u.id === id)).filter(Boolean);
-          pushToTargets(targets, content);
-          broadcast('reminder', {
-            meeting: m,
-            occurrence: dates.toDateStr(occ),
-            minutesBefore: 0,
-            reminderMinutes: minutes,
-            kind: 'ask'
-          });
-        }
-      }
-    }
-  }
-}
-
-/* ------------------------------ 变更通知 ------------------------------ */
-
-const CHANGE_LABELS = {
-  created: '新增会议 / New meeting',
-  updated: '会议已更新 / Meeting updated',
-  deleted: '会议已删除 / Meeting deleted',
-  cancelled: '会议已取消 / Meeting cancelled',
-  done: '会议已召开 / Meeting completed',
-  restored: '会议已恢复 / Meeting restored',
-  rescheduled: '会议已改期 / Meeting rescheduled',
-  occurrenceCancelled: '本场已取消 / Occurrence cancelled',
-  occurrenceRestored: '本场已恢复 / Occurrence restored'
-};
-
-// 仅“删除会议”不发通知（企微/邮件/在线提示均不发），其余动作仍通知参会人
-const NOTIFY_CHANGE_ACTIONS = new Set(['created', 'updated', 'cancelled', 'done', 'restored', 'rescheduled', 'occurrenceCancelled', 'occurrenceRestored']);
-
-// 给参会人推送变更（企微/邮件），并向在线客户端广播 meetingChange
-function notifyMeetingChange(m, action, occurrence, byUser) {
-  if (!NOTIFY_CHANGE_ACTIONS.has(action)) return;
-  // 若该场次已进入提醒窗口，本次变更通知即充当开场提醒，避免同场次重复推送
-  if (action !== 'cancelled' && action !== 'done') {
-    const occ0 = dates.nextOccurrence(m, new Date());
-    if (occ0) {
-      const diffMin0 = (occ0.getTime() - Date.now()) / 60000;
-      if (diffMin0 >= 0 && diffMin0 <= (store.meta.reminderMinutes || 10)) {
-        notified.mark(m.id + '|' + dates.toDateStr(occ0), Date.now());
-      }
-    }
-  }
-
-  const dateStr = occurrence || m.date || '';
-  const label = CHANGE_LABELS[action] || '会议变更 / Meeting changed';
-  const content =
-    `${label}\n` +
-    `${m.title || ''}\n` +
-    (dateStr ? `时间 Time: ${dateStr} ${m.start || ''}-${m.end || ''}\n` : '') +
-    (m.country ? `市场 Market: ${m.country}\n` : '') +
-    (byUser && byUser.name ? `操作 By: ${byUser.name}\n` : '');
-  const targets = (m.employeeIds || []).map((id) => store.users.find((u) => u.id === id)).filter(Boolean);
-  pushToTargets(targets, content);
-  broadcast('meetingChange', {
-    action,
-    meetingId: m.id,
-    title: m.title || '',
-    occurrence: dateStr,
-    by: byUser ? byUser.name : ''
-  });
-}
-
-// 对比新旧会议，判断是否需要通知及动作类型（小字段修改不通知，避免噪音）
-function meetingDiffAction(oldM, newM) { return meeting.meetingDiffAction(oldM, newM); }
 
 /* ------------------------------ 工具函数 ------------------------------ */
 
@@ -434,39 +277,80 @@ function recordAudit(actor, action, target = '', details = '') {
   });
 }
 
-function cleanMeetingInput(body) { return meeting.cleanMeetingInput(body); }
-
-// 自动将新出现的国家/会议类型补充进字典
-function learnDictionaries(m) {
-  for (const kind of ['countries', 'types']) {
-    const key = kind === 'countries' ? 'country' : 'type';
-    const val = m[key];
-    if (val && !store.dictionaries[kind].includes(val)) {
-      store.dictionaries[kind].push(val);
-    }
-  }
+function getPublicBase(req) {
+  const configured = String(CONFIG.wecom && CONFIG.wecom.publicBase || '').trim().replace(/\/+$/, '');
+  if (configured) return configured;
+  const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`).split(',')[0].trim();
+  return `${proto}://${host}`;
 }
 
-function readBody(req, limit = 1024 * 1024) {
+function readJsonBody(req, limit = 2 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let settled = false;
     const chunks = [];
     req.on('data', (c) => {
+      if (settled) return;
       size += c.length;
-      if (size > limit) { reject(new Error('body too large')); req.destroy(); return; }
+      if (size > limit) {
+        settled = true;
+        const err = new Error('body too large');
+        err.statusCode = 413;
+        reject(err);
+        req.resume();
+        return;
+      }
       chunks.push(c);
     });
     req.on('end', () => {
-      try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); }
-      catch (e) { reject(new Error('invalid json')); }
+      if (settled) return;
+      settled = true;
+      try {
+        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
+      } catch (e) {
+        const err = new Error('invalid json');
+        err.statusCode = 400;
+        reject(err);
+      }
     });
-    req.on('error', reject);
+    req.on('error', (e) => {
+      if (!settled) { settled = true; reject(e); }
+    });
+  });
+}
+
+function readRawBody(req, limit = uploads.MAX_FILE_SIZE) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    let settled = false;
+    const chunks = [];
+    req.on('data', (c) => {
+      if (settled) return;
+      size += c.length;
+      if (size > limit) {
+        settled = true;
+        const err = new Error('file too large (max 20MB)');
+        err.statusCode = 413;
+        reject(err);
+        req.resume();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks));
+    });
+    req.on('error', (e) => {
+      if (!settled) { settled = true; reject(e); }
+    });
   });
 }
 
 function send(res, status, obj, headers = {}) {
-  const body = JSON.stringify(obj);
-  const buff = Buffer.from(body, 'utf8');
+  const buff = Buffer.from(JSON.stringify(obj), 'utf8');
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': buff.length,
@@ -487,16 +371,54 @@ function sendText(res, status, text, contentType, headers = {}) {
   res.end(buff);
 }
 
-// 企微 OAuth 回调落地页
-function cbPage(msg, ok, script) {
-  return `<!DOCTYPE html><html lang="zh"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>会议排班台</title><style>
-body{font-family:"Microsoft YaHei","PingFang SC",sans-serif;background:#F4F1EA;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
-.card{background:#fff;border-radius:14px;box-shadow:0 8px 32px rgba(38,51,46,.15);padding:36px 40px;max-width:360px;text-align:center}
+function escapeHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[ch]));
+}
+
+function cbPage(msg, ok, redirectUrl = '') {
+  const script = redirectUrl ? `<script>location.replace(${JSON.stringify(redirectUrl)});</script>` : '';
+  return `<!DOCTYPE html><html lang="zh"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>会议签到台 MeetingSign</title><style>
+body{font-family:"Microsoft YaHei","PingFang SC",sans-serif;background:#F4F1EA;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px;box-sizing:border-box}
+.card{background:#fff;border:1px solid #E4DFD4;border-radius:14px;box-shadow:0 8px 32px rgba(38,51,46,.12);padding:32px 28px;max-width:380px;width:100%;text-align:center}
 h2{color:#1F5C4D;margin:0 0 12px;font-size:18px}p{color:#4C5B54;font-size:14px;line-height:1.7;margin:0}
+a{display:inline-block;margin-top:16px;color:#1F5C4D;font-size:13px;font-weight:600}
 .spin{width:34px;height:34px;border:4px solid #E3EDE8;border-top-color:#1F5C4D;border-radius:50%;margin:0 auto 16px;animation:r 1s linear infinite}
 @keyframes r{to{transform:rotate(360deg)}}</style></head><body><div class="card">
-${ok ? '<div class="spin"></div><h2>登录成功，正在进入...</h2>' : `<h2>${msg}</h2>`}
-</div>${script ? `<script>${script}</script>` : ''}</body></html>`;
+${ok ? '<div class="spin"></div><h2>登录成功，正在进入...</h2>' : `<h2>${escapeHtml(msg)}</h2><a href="/">返回首页</a>`}
+</div>${script}</body></html>`;
+}
+
+function escapeCardText(value) {
+  return String(value || '').replace(/[&<>]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch]));
+}
+
+function formatWecomApiError(err) {
+  const msg = String(err && err.message || err || '');
+  if (msg.includes('60020')) {
+    const ipMatch = /from ip:\s*([0-9a-fA-F.:]+)/i.exec(msg);
+    const ipHint = ipMatch ? `（当前出口 IP: ${ipMatch[1]}）` : '';
+    return `企业微信拒绝当前 IP 访问（60020）${ipHint}，请部署至可信 IP 服务器或在企微后台「企业可信 IP」中放行`;
+  }
+  if (msg.includes('48002')) {
+    return '企业微信应用接口权限受限（48002），请检查应用可见范围与接口权限';
+  }
+  return '企业微信接口调用失败：' + runtimeAlerts.redact(msg);
+}
+
+// 从企业微信组织架构中查找部门路径，给新同步成员写入部门名称
+function buildDeptNameMap(org) {
+  const map = new Map();
+  function walk(nodes, prefix) {
+    for (const n of nodes || []) {
+      const label = prefix ? `${prefix}/${n.name}` : n.name;
+      map.set(n.id, label);
+      walk(n.children, label);
+    }
+  }
+  walk(org && org.tree, '');
+  return map;
 }
 
 /* ------------------------------ 静态文件 ------------------------------ */
@@ -512,46 +434,47 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8'
 };
 
-// 启动时缓存静态文件，避免运行期磁盘 IO
 const staticCache = new Map();
+
 function cacheStatic() {
-  const files = ['index.html', 'app.js', 'styles.css', 'i18n.js', 'favicon.svg'];
-  // Enterprise WeChat domain verification files are downloaded into public/.
-  // Keep this allowlist narrow so arbitrary files in the directory are never exposed.
+  staticCache.clear();
+  const files = [
+    'index.html', 'screen.html', 'checkin.html',
+    'app.js', 'screen.js', 'checkin.js',
+    'styles.css', 'i18n.js', 'favicon.svg'
+  ];
   try {
     const verificationFiles = fs.readdirSync(PUBLIC_DIR).filter((f) =>
       /^WW_verify_[A-Za-z0-9_-]+\.txt$/.test(f)
     );
     files.push(...verificationFiles);
-  } catch (e) { /* public/ is handled by the normal per-file fallback below */ }
+  } catch (e) { /* 忽略 */ }
+
   for (const f of files) {
     const fp = path.join(PUBLIC_DIR, f);
     try {
       const content = fs.readFileSync(fp);
       const ext = path.extname(f).toLowerCase();
-      const type = MIME[ext] || 'application/octet-stream';
-      staticCache.set('/' + f, { content, type, mtime: fs.statSync(fp).mtimeMs });
-    } catch (e) { /* 文件缺失时由 index 兜底 */ }
+      staticCache.set('/' + f, { content, type: MIME[ext] || 'application/octet-stream' });
+    } catch (e) { /* 忽略缺失文件 */ }
   }
-  // 共享日期逻辑：直接提供 lib/dates.js（浏览器端 <script src="dates.js"> 使用，避免双副本）
-  try {
-    const fp = path.join(ROOT, 'lib', 'dates.js');
-    const content = fs.readFileSync(fp);
-    staticCache.set('/dates.js', { content, type: MIME['.js'], mtime: fs.statSync(fp).mtimeMs });
-  } catch (e) { console.log('[static] lib/dates.js 缺失:', e && e.message); }
-  staticCache.set('/favicon.ico', staticCache.get('/favicon.svg') || null);
+  if (staticCache.has('/favicon.svg')) {
+    staticCache.set('/favicon.ico', staticCache.get('/favicon.svg'));
+  }
 }
 
 function serveStatic(req, res, urlPath) {
   let key = urlPath;
   if (key === '/') key = '/index.html';
+  else if (key === '/screen') key = '/screen.html';
+  else if (key === '/checkin') key = '/checkin.html';
   if (!key.startsWith('/')) key = '/' + key;
+
   const asset = staticCache.get(key);
   if (!asset) {
     sendText(res, 404, 'Not Found', 'text/plain; charset=utf-8');
     return;
   }
-  // gzip 压缩（小文件不压）
   if (asset.content.length > 1024) {
     res.writeHead(200, {
       'Content-Type': asset.type,
@@ -569,13 +492,13 @@ function serveStatic(req, res, urlPath) {
   }
 }
 
-/* ------------------------------ 路由 ------------------------------ */
+/* ------------------------------ API 路由 ------------------------------ */
 
 async function handleApi(req, res, url) {
-  const parts = url.pathname.split('/').filter(Boolean); // e.g. ["api","meetings","m_1"]
+  const parts = url.pathname.split('/').filter(Boolean); // e.g. ['api', 'meetings', 'm_1']
   const method = req.method;
 
-  // GET /api/bootstrap —— 未登录只返回公开信息；登录后返回全量
+  // 1. GET /api/bootstrap
   if (method === 'GET' && parts.length === 2 && parts[1] === 'bootstrap') {
     const authRes = requireUser(req);
     if (!authRes.user) {
@@ -583,54 +506,61 @@ async function handleApi(req, res, url) {
         version: store.version,
         authenticated: false,
         wecom: { enabled: wecom.isConfigured() },
-        mail: { enabled: mail.isConfigured() },
-        meta: { timezone: store.meta.timezone }
+        meta: store.meta
       });
     }
-    const { auditLogs, ...safeStore } = store;
-    return send(res, 200, Object.assign({}, safeStore, {
+    const me = authRes.user;
+    return send(res, 200, {
+      version: store.version,
       authenticated: true,
-      me: authRes.user.id,
-      auditLogs: authRes.user.role === 'admin' ? auditLogs : [],
-      wecom: { enabled: wecom.isConfigured() },
-      mail: { enabled: mail.isConfigured() }
-    }));
+      me: me.id,
+      user: meetings.sanitizeUser(me),
+      users: store.users.map(meetings.sanitizeUser),
+      meetings: store.meetings.map((m) => meetings.sanitizeMeeting(m, me, store.users)),
+      meta: store.meta,
+      auditLogs: me.role === 'admin' ? store.auditLogs : [],
+      wecom: { enabled: wecom.isConfigured() }
+    });
   }
 
-  // GET /api/events  SSE
+  // 2. GET /api/events (SSE - 要求登录态)
   if (method === 'GET' && parts.length === 2 && parts[1] === 'events') {
+    const authRes = requireUser(req);
+    if (authRes.error) return send(res, 401, { error: authRes.error });
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-store',
       'Connection': 'keep-alive'
     });
     res.write('event: connected\ndata: {"ok":true}\n\n');
-    const client = { res };
+    const client = { res, userId: authRes.user.id };
     clients.add(client);
     const kill = () => { clients.delete(client); };
     req.on('close', kill);
     req.on('error', kill);
-    return; // 保持连接
+    return;
   }
 
-  // 认证：登录 / 登出 / 修改密码
+  // 3. 认证：/api/auth/*
   if (parts[1] === 'auth' && parts.length === 3) {
-    // POST /api/auth/login {username, password}
     if (parts[2] === 'login' && method === 'POST') {
-      const body = await readBody(req);
+      const body = await readJsonBody(req);
       const username = String(body.username || '').trim().toLowerCase();
       const password = String(body.password || '');
-      const u = store.users.find((x) => x.active &&
-        (String(x.name || '').trim().toLowerCase() === username || String(x.nameEn || '').trim().toLowerCase() === username));
+      const u = store.users.find((x) => x.active && (
+        String(x.name || '').trim().toLowerCase() === username ||
+        String(x.nameEn || '').trim().toLowerCase() === username ||
+        (x.wecomUserId && String(x.wecomUserId).trim().toLowerCase() === username)
+      ));
       if (!u || !auth.verifyPassword(password, u.passwordHash)) {
         return send(res, 401, { error: 'invalid credentials' });
       }
       const token = auth.createSession(u.id);
       recordAudit(u, 'auth.login.password');
       scheduleSave();
-      return send(res, 200, { user: u }, { 'Set-Cookie': sessionCookie(token) });
+      return send(res, 200, { user: meetings.sanitizeUser(u) }, { 'Set-Cookie': sessionCookie(token) });
     }
-    // POST /api/auth/logout
+
     if (parts[2] === 'logout' && method === 'POST') {
       const token = parseCookies(req)[auth.COOKIE_NAME];
       const actor = auth.sessionUser(token, store.users);
@@ -641,13 +571,11 @@ async function handleApi(req, res, url) {
       }
       return send(res, 200, { ok: true }, { 'Set-Cookie': clearSessionCookie() });
     }
-    // PATCH /api/auth/password
-    //   本人改密：{ oldPassword, newPassword }
-    //   管理员重置他人为默认密码：{ userId }
+
     if (parts[2] === 'password' && method === 'PATCH') {
       const authRes = requireUser(req);
-      if (authRes.error) return send(res, 401, { error: authRes.error });
-      const body = await readBody(req);
+      if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+      const body = await readJsonBody(req);
       const me = authRes.user;
       if (body.userId && me.role === 'admin') {
         const target = store.users.find((u) => u.id === body.userId);
@@ -671,164 +599,214 @@ async function handleApi(req, res, url) {
     }
   }
 
-  // 仅在当前本地账号已登录的前提下发起企业微信 OAuth；回调才允许绑定该账号。
-  if (parts[1] === 'wecom' && parts.length === 3 && parts[2] === 'bind' && method === 'GET') {
-    const authRes = requireUser(req);
-    if (authRes.error) return send(res, 401, { error: authRes.error });
-    if (!wecom.isConfigured()) return send(res, 400, { error: 'wecom not configured' });
-    return send(res, 200, { url: wecom.buildAuthUrl(newOauthState(authRes.user.id)) });
-  }
-
-  // 旧版管理员通讯录同步接口保留为兼容入口；前端不再展示，避免依赖企业微信全量通讯录权限。
-  if (parts[1] === 'wecom' && parts.length === 3 && (parts[2] === 'sync-preview' || parts[2] === 'sync-apply')) {
-    const authRes = requireUser(req, 'admin');
-    if (authRes.error) return send(res, authRes.error === 'permission denied' ? 403 : 401, { error: authRes.error });
-    if (!wecom.isConfigured()) return send(res, 400, { error: 'wecom not configured' });
-
-    if (parts[2] === 'sync-preview' && method === 'GET') {
-      const remoteUsers = await wecom.listVisibleMembers();
-      const entries = wecomSync.buildPreview(store.users, remoteUsers);
-      const syncId = createWecomSyncPreview(authRes.user.id, entries);
-      return send(res, 200, { syncId, expiresInSeconds: 600, entries });
+  // 4. 企业微信 OAuth / 组织架构：/api/wecom/*
+  if (parts[1] === 'wecom' && parts.length === 3) {
+    if (parts[2] === 'auth' && method === 'GET') {
+      if (!wecom.isConfigured()) return send(res, 400, { error: 'wecom not configured' });
+      const returnTo = sanitizeReturnTo(url.searchParams.get('returnTo'));
+      return send(res, 200, { url: wecom.buildAuthUrl(newOauthState({ mode: 'oauth', returnTo })) });
     }
 
-    if (parts[2] === 'sync-apply' && method === 'POST') {
-      const body = await readBody(req);
-      const preview = getWecomSyncPreview(String(body.syncId || ''), authRes.user.id);
-      if (!preview) return send(res, 400, { error: 'sync preview expired, refresh it and try again' });
-      const bindings = Array.isArray(body.bindings) ? body.bindings : [];
-      if (!bindings.length || bindings.length > 500) return send(res, 400, { error: 'invalid bindings' });
+    if (parts[2] === 'qr' && method === 'GET') {
+      if (!wecom.isConfigured()) return send(res, 400, { error: 'wecom not configured' });
+      const returnTo = sanitizeReturnTo(url.searchParams.get('returnTo'));
+      const qrUrl = wecom.buildQrAuthUrl(newOauthState({ mode: 'qr', returnTo }));
+      if (!qrUrl) return send(res, 400, { error: 'wecom QR login not configured' });
+      return send(res, 200, { url: qrUrl });
+    }
 
-      const seenUsers = new Set();
-      const seenWecomIds = new Set();
-      const validated = [];
-      for (const item of bindings) {
-        const userId = String(item && item.userId || '');
-        const wecomUserId = users.normalizeWecomUserId(item && item.wecomUserId);
-        const user = store.users.find((u) => u.id === userId);
-        if (!user || !user.active || !wecomUserId || !preview.wecomUserIds.has(wecomUserId)) {
-          return send(res, 400, { error: 'invalid sync binding' });
-        }
-        if (seenUsers.has(userId) || seenWecomIds.has(wecomUserId)) {
-          return send(res, 400, { error: 'duplicate sync binding' });
-        }
-        if (user.wecomUserId && users.normalizeWecomUserId(user.wecomUserId) !== wecomUserId) {
-          return send(res, 400, { error: 'member already has a different wecom user id' });
-        }
-        if (users.isWecomUserIdTaken(store.users, wecomUserId, userId)) {
-          return send(res, 400, { error: 'wecom user id already bound' });
-        }
-        seenUsers.add(userId);
-        seenWecomIds.add(wecomUserId);
-        validated.push({ user, wecomUserId });
+    if (parts[2] === 'bind' && method === 'GET') {
+      const authRes = requireUser(req);
+      if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+      if (!wecom.isConfigured()) return send(res, 400, { error: 'wecom not configured' });
+      return send(res, 200, { url: wecom.buildAuthUrl(newOauthState({ bindUserId: authRes.user.id, returnTo: '/' })) });
+    }
+
+    if (parts[2] === 'cb' && method === 'GET') {
+      const code = url.searchParams.get('code') || '';
+      const state = url.searchParams.get('state') || '';
+      const oauthState = consumeOauthState(state);
+      if (!oauthState) {
+        return sendText(res, 400, cbPage('授权状态已过期，请重新扫码或重新打开应用', false), 'text/html; charset=utf-8');
       }
-
-      let backupName;
+      if (!code) {
+        return sendText(res, 400, cbPage('未获取到授权码，请重试', false), 'text/html; charset=utf-8');
+      }
       try {
-        backupName = createBackup('wecom-sync');
-      } catch (e) {
-        return send(res, 500, { error: 'could not create backup before sync' });
-      }
-      for (const item of validated) item.user.wecomUserId = item.wecomUserId;
-      await flushSave();
-      wecomSyncPreviews.delete(String(body.syncId || ''));
-      broadcast('changed', {});
-      return send(res, 200, { ok: true, boundCount: validated.length, backupName });
-    }
-  }
-
-  // 组织架构读取：会议表单里的企业微信成员选择器使用
-  if (parts[1] === 'wecom' && parts.length === 3 && parts[2] === 'org' && method === 'GET') {
-    const authRes = requireUser(req, 'admin');
-    if (authRes.error) return send(res, authRes.error === 'permission denied' ? 403 : 401, { error: authRes.error });
-    if (!wecom.isConfigured()) return send(res, 400, { error: 'wecom not configured' });
-    const org = await wecom.getOrgTree();
-    const boundByUserid = new Map();
-    for (const u of store.users) {
-      const wid = users.normalizeWecomUserId(u.wecomUserId);
-      if (wid) boundByUserid.set(wid, u);
-    }
-    return send(res, 200, {
-      tree: org.tree,
-      rootId: org.rootId,
-      rootUsers: org.rootUsers,
-      users: org.users.map((item) => {
-        const bound = boundByUserid.get(item.userid);
-        return {
-          userid: item.userid,
-          name: item.name,
-          departmentIds: item.departmentIds,
-          bound: !!bound,
-          boundUserId: bound ? bound.id : ''
-        };
-      })
-    });
-  }
-
-  // 把勾选的企业微信成员转成会议本地成员：未绑定的一并自动建号
-  if (parts[1] === 'wecom' && parts.length === 3 && parts[2] === 'ensure-users' && method === 'POST') {
-    const authRes = requireUser(req, 'admin');
-    if (authRes.error) return send(res, authRes.error === 'permission denied' ? 403 : 401, { error: authRes.error });
-    if (!wecom.isConfigured()) return send(res, 400, { error: 'wecom not configured' });
-    const body = await readBody(req);
-    const userids = Array.isArray(body.userids)
-      ? body.userids.map((v) => users.normalizeWecomUserId(v)).filter(Boolean)
-      : [];
-    if (!userids.length || userids.length > 1000) return send(res, 400, { error: 'invalid userids' });
-    const unique = [...new Set(userids)];
-    const org = await wecom.getOrgTree();
-    const orgByName = new Map(org.users.map((u) => [u.userid, u]));
-    const unknown = unique.filter((userid) => !orgByName.has(userid));
-    if (unknown.length) {
-      return send(res, 400, { error: 'userids outside visible org', unknown: unknown.slice(0, 20) });
-    }
-    const result = [];
-    let createdCount = 0;
-    let backupName = '';
-    for (const userid of unique) {
-      const existing = store.users.find((u) => users.normalizeWecomUserId(u.wecomUserId) === userid);
-      if (existing) {
-        result.push({ userid, userId: existing.id, created: false });
-        continue;
-      }
-      if (!backupName) {
-        try {
-          backupName = createBackup('wecom-ensure-users');
-        } catch (e) {
-          return send(res, 500, { error: 'could not create backup before adding members' });
+        const identity = await wecom.getUserByCode(code);
+        const wecomUserId = users.normalizeWecomUserId(identity && identity.userId);
+        if (!identity || !wecomUserId || (!identity.userTicket && oauthState.mode !== 'qr')) {
+          return sendText(res, 403, cbPage('企业微信授权未完成，或账号不在应用可见范围内，请确认后重试', false), 'text/html; charset=utf-8');
         }
+
+        let u;
+        if (oauthState.bindUserId) {
+          const binding = users.validateCurrentUserWecomBinding(store.users, oauthState.bindUserId, wecomUserId);
+          if (binding.error) {
+            return sendText(res, 400, cbPage('企业微信绑定失败：' + binding.error, false), 'text/html; charset=utf-8');
+          }
+          u = binding.user;
+          if (binding.status === 'ready') {
+            try { createBackup('wecom-oauth-bind'); } catch (e) {
+              return sendText(res, 500, cbPage('企业微信绑定失败：无法创建数据备份', false), 'text/html; charset=utf-8');
+            }
+            u.wecomUserId = binding.wecomUserId;
+            await flushSave();
+            broadcast('changed', {});
+          }
+        } else {
+          const loginMember = users.resolveWecomLoginMember(store.users, wecomUserId);
+          if (loginMember.error) {
+            return sendText(res, 403, cbPage('该企业微信账号对应成员已停用，请联系管理员', false), 'text/html; charset=utf-8');
+          }
+          if (loginMember.status === 'new') {
+            try { createBackup('wecom-oauth-provision'); } catch (e) {
+              return sendText(res, 500, cbPage('首次企业微信登录失败：无法创建数据备份', false), 'text/html; charset=utf-8');
+            }
+            // 首次企微扫码登录时尽量拉取成员真名，权限不足时优雅降级为 userid
+            let displayName = loginMember.wecomUserId;
+            let nameEn = '';
+            try {
+              const info = await wecom.getMember(loginMember.wecomUserId);
+              if (info && info.name) displayName = info.name;
+              if (info && info.alias) nameEn = info.alias;
+            } catch (e) { /* 降级使用 wecomUserId */ }
+
+            u = {
+              id: uid('u'),
+              name: displayName,
+              nameEn,
+              department: '',
+              wecomUserId: loginMember.wecomUserId,
+              role: 'member',
+              active: true,
+              passwordHash: auth.hashPassword(defaultPassword()),
+              createdAt: Date.now()
+            };
+            store.users.push(u);
+            await flushSave();
+            broadcast('changed', {});
+          } else {
+            u = loginMember.user;
+          }
+        }
+
+        recordAudit(u, oauthState.bindUserId ? 'auth.wecom.bind' : (oauthState.mode === 'qr' ? 'auth.login.wecom_qr' : 'auth.login.wecom'));
+        await flushSave();
+        const token = auth.createSession(u.id);
+        const base = String(CONFIG.wecom && CONFIG.wecom.publicBase || '').replace(/\/+$/, '');
+        const redirectUrl = (base ? base : '') + sanitizeReturnTo(oauthState.returnTo);
+        return sendText(res, 200, cbPage('', true, redirectUrl), 'text/html; charset=utf-8', {
+          'Set-Cookie': sessionCookie(token)
+        });
+      } catch (e) {
+        return sendText(res, 500, cbPage('企业微信验证失败：' + (e && e.message ? e.message : '未知错误'), false), 'text/html; charset=utf-8');
       }
-      const info = orgByName.get(userid);
-      const user = {
-        id: uid('u'),
-        name: (info && info.name) || userid,
-        nameEn: '',
-        wecomUserId: userid,
-        email: '',
-        role: 'member',
-        active: true,
-        offDays: [],
-        passwordHash: auth.hashPassword(defaultPassword()),
-        createdAt: Date.now()
-      };
-      store.users.push(user);
-      recordAudit(authRes.user, 'user.create', user.id, user.name);
-      result.push({ userid, userId: user.id, created: true });
-      createdCount++;
     }
-    if (createdCount) {
-      scheduleSave();
-      broadcast('changed', {});
+
+    // 任意已登录员工发起会议时均可从企微组织架构选人
+    if (parts[2] === 'org' && method === 'GET') {
+      const authRes = requireUser(req);
+      if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+      if (!wecom.isConfigured()) return send(res, 400, { error: 'wecom not configured' });
+      let org;
+      try {
+        org = await wecom.getOrgTree();
+      } catch (e) {
+        return send(res, 502, { error: formatWecomApiError(e) });
+      }
+      const boundByUserid = new Map();
+      for (const u of store.users) {
+        const wid = users.normalizeWecomUserId(u.wecomUserId);
+        if (wid) boundByUserid.set(wid, u);
+      }
+      return send(res, 200, {
+        tree: org.tree,
+        rootId: org.rootId,
+        rootUsers: org.rootUsers,
+        users: org.users.map((item) => {
+          const bound = boundByUserid.get(item.userid);
+          return {
+            userid: item.userid,
+            name: item.name,
+            departmentIds: item.departmentIds,
+            bound: !!bound,
+            boundUserId: bound ? bound.id : ''
+          };
+        })
+      });
     }
-    return send(res, 200, { users: result, createdCount, backupName });
+
+    if (parts[2] === 'ensure-users' && method === 'POST') {
+      const authRes = requireUser(req);
+      if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+      if (!wecom.isConfigured()) return send(res, 400, { error: 'wecom not configured' });
+      const body = await readJsonBody(req);
+      const userids = Array.isArray(body.userids)
+        ? body.userids.map((v) => users.normalizeWecomUserId(v)).filter(Boolean)
+        : [];
+      if (!userids.length || userids.length > 1000) return send(res, 400, { error: 'invalid userids' });
+      const unique = [...new Set(userids)];
+      let org;
+      try {
+        org = await wecom.getOrgTree();
+      } catch (e) {
+        return send(res, 502, { error: formatWecomApiError(e) });
+      }
+      const deptMap = buildDeptNameMap(org);
+      const orgById = new Map(org.users.map((u) => [u.userid, u]));
+      const unknown = unique.filter((userid) => !orgById.has(userid));
+      if (unknown.length) {
+        return send(res, 400, { error: 'userids outside visible org', unknown: unknown.slice(0, 20) });
+      }
+      const result = [];
+      let createdCount = 0;
+      let backupName = '';
+      for (const userid of unique) {
+        const existing = store.users.find((u) => users.normalizeWecomUserId(u.wecomUserId) === userid);
+        if (existing) {
+          result.push({ userid, userId: existing.id, created: false });
+          continue;
+        }
+        if (!backupName) {
+          try { backupName = createBackup('wecom-ensure-users'); } catch (e) {
+            return send(res, 500, { error: 'could not create backup before adding members' });
+          }
+        }
+        const info = orgById.get(userid);
+        const deptName = (info && info.departmentIds && info.departmentIds.length)
+          ? (deptMap.get(info.departmentIds[0]) || '')
+          : '';
+        const user = {
+          id: uid('u'),
+          name: (info && info.name) || userid,
+          nameEn: '',
+          department: deptName,
+          wecomUserId: userid,
+          role: 'member',
+          active: true,
+          passwordHash: auth.hashPassword(defaultPassword()),
+          createdAt: Date.now()
+        };
+        store.users.push(user);
+        recordAudit(authRes.user, 'user.create', user.id, user.name);
+        result.push({ userid, userId: user.id, created: true });
+        createdCount += 1;
+      }
+      if (createdCount) {
+        scheduleSave();
+        broadcast('changed', {});
+      }
+      return send(res, 200, { users: result, createdCount, backupName });
+    }
   }
 
-  // 成员管理
+  // 5. 成员管理：/api/users
   if (parts[1] === 'users') {
     if (method === 'POST' && parts.length === 2) {
       const authRes = requireUser(req, 'admin');
-      if (authRes.error) return send(res, authRes.error === 'permission denied' ? 403 : 401, { error: authRes.error });
-      const body = await readBody(req);
+      if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+      const body = await readJsonBody(req);
       const name = String(body.name || '').trim();
       if (!name) return send(res, 400, { error: 'name required' });
       const wecomUserId = users.normalizeWecomUserId(body.wecomUserId);
@@ -837,13 +815,12 @@ async function handleApi(req, res, url) {
       }
       const user = {
         id: uid('u'),
-        name,
-        nameEn: String(body.nameEn || '').trim(),
+        name: name.slice(0, 60),
+        nameEn: String(body.nameEn || '').trim().slice(0, 60),
+        department: String(body.department || '').trim().slice(0, 80),
         wecomUserId,
-        email: String(body.email || '').trim(),
         role: body.role === 'admin' ? 'admin' : 'member',
-        active: body.active === false ? false : true,
-        offDays: Array.isArray(body.offDays) ? body.offDays.filter((d) => typeof d === 'string') : [],
+        active: body.active !== false,
         passwordHash: auth.hashPassword(defaultPassword()),
         createdAt: Date.now()
       };
@@ -851,22 +828,24 @@ async function handleApi(req, res, url) {
       recordAudit(authRes.user, 'user.create', user.id, user.name);
       scheduleSave();
       broadcast('changed', {});
-      return send(res, 200, { user });
+      return send(res, 200, { user: meetings.sanitizeUser(user) });
     }
+
     if (method === 'PATCH' && parts.length === 3) {
       const u = store.users.find((x) => x.id === parts[2]);
       if (!u) return send(res, 404, { error: 'not found' });
       const authRes = requireUser(req);
-      if (authRes.error) return send(res, 401, { error: authRes.error });
-      const body = await readBody(req);
+      if (authRes.error) return send(res, authRes.status, { error: authRes.error });
       const isAdmin = authRes.user.role === 'admin';
       if (!isAdmin && authRes.user.id !== u.id) return send(res, 403, { error: 'permission denied' });
+      const body = await readJsonBody(req);
       if (!isAdmin) {
-        if (typeof body.nameEn === 'string') u.nameEn = body.nameEn.trim();
-        if (typeof body.email === 'string') u.email = body.email.trim();
+        if (typeof body.nameEn === 'string') u.nameEn = body.nameEn.trim().slice(0, 60);
+        if (typeof body.department === 'string') u.department = body.department.trim().slice(0, 80);
       } else {
-        if (typeof body.name === 'string' && body.name.trim()) u.name = body.name.trim();
-        if (typeof body.nameEn === 'string') u.nameEn = body.nameEn.trim();
+        if (typeof body.name === 'string' && body.name.trim()) u.name = body.name.trim().slice(0, 60);
+        if (typeof body.nameEn === 'string') u.nameEn = body.nameEn.trim().slice(0, 60);
+        if (typeof body.department === 'string') u.department = body.department.trim().slice(0, 80);
         if (typeof body.wecomUserId === 'string') {
           const wecomUserId = users.normalizeWecomUserId(body.wecomUserId);
           if (users.isWecomUserIdTaken(store.users, wecomUserId, u.id)) {
@@ -874,20 +853,23 @@ async function handleApi(req, res, url) {
           }
           u.wecomUserId = wecomUserId;
         }
-        if (typeof body.email === 'string') u.email = body.email.trim();
         if (body.role === 'admin' || body.role === 'member') u.role = body.role;
-        if (typeof body.active === 'boolean') u.active = body.active;
-        if (Array.isArray(body.offDays)) u.offDays = body.offDays.filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d));
+        if (typeof body.active === 'boolean') {
+          if (!body.active && u.role === 'admin' && store.users.filter((x) => x.role === 'admin' && x.active).length <= 1) {
+            return send(res, 400, { error: 'cannot disable last admin' });
+          }
+          u.active = body.active;
+        }
       }
       recordAudit(authRes.user, 'user.update', u.id, u.name);
       scheduleSave();
       broadcast('changed', {});
-      return send(res, 200, { user: u });
+      return send(res, 200, { user: meetings.sanitizeUser(u) });
     }
+
     if (method === 'DELETE' && parts.length === 3) {
       const authRes = requireUser(req, 'admin');
-      if (authRes.error) return send(res, authRes.error === 'permission denied' ? 403 : 401, { error: authRes.error });
-      const body = await readBody(req);
+      if (authRes.error) return send(res, authRes.status, { error: authRes.error });
       const idx = store.users.findIndex((x) => x.id === parts[2]);
       if (idx < 0) return send(res, 404, { error: 'not found' });
       const removed = store.users[idx];
@@ -898,304 +880,581 @@ async function handleApi(req, res, url) {
         return send(res, 400, { error: 'cannot remove yourself' });
       }
       store.users.splice(idx, 1);
-      recordAudit(authRes.user, 'user.delete', removed.id, removed.name);
-      // 会议中移除该成员引用
       for (const m of store.meetings) {
-        m.employeeIds = m.employeeIds.filter((id) => id !== removed.id);
+        m.expectedUserIds = m.expectedUserIds.filter((id) => id !== removed.id);
+        m.recorderIds = m.recorderIds.filter((id) => id !== removed.id);
       }
+      recordAudit(authRes.user, 'user.delete', removed.id, removed.name);
       scheduleSave();
       broadcast('changed', {});
       return send(res, 200, { ok: true });
     }
   }
 
-  // 会议管理
-  if (parts[1] === 'meetings') {
-    // PATCH /api/meetings/:id/status 会议状态流转
-    if (method === 'PATCH' && parts.length === 4 && parts[3] === 'status') {
-      const m = store.meetings.find((x) => x.id === parts[2]);
-      if (!m) return send(res, 404, { error: 'not found' });
+  // 6. 员工手机扫码签到落地页接口：/api/checkin/:meetingId[/info]
+  if (parts[1] === 'checkin' && parts.length >= 3) {
+    const meetingId = parts[2];
+    const m = store.meetings.find((x) => x.id === meetingId);
+    if (!m) return send(res, 404, { error: 'meeting not found', code: 'not_found' });
+
+    // GET /api/checkin/:id/info?t=...
+    if (method === 'GET' && parts.length === 4 && parts[3] === 'info') {
       const authRes = requireUser(req);
-      if (authRes.error) return send(res, 401, { error: authRes.error });
-      const body = await readBody(req);
-      const status = body.status;
-      if (status !== 'planned' && status !== 'done' && status !== 'cancelled') {
-        return send(res, 400, { error: 'invalid status' });
+      const token = url.searchParams.get('t') || '';
+      const organizer = store.users.find((u) => u.id === m.organizerId);
+      const baseInfo = {
+        id: m.id,
+        title: m.title,
+        date: m.date,
+        startTime: m.startTime,
+        endTime: m.endTime,
+        location: m.location,
+        hostName: m.hostName,
+        agenda: m.agenda,
+        organizerName: organizer ? organizer.name : '',
+        checkinStatus: m.checkinStatus,
+        qrMode: m.qrMode,
+        lateGraceMinutes: m.lateGraceMinutes,
+        minutesUploaded: meetings.hasMinutes(m)
+      };
+
+      if (!authRes.user) {
+        return send(res, 200, {
+          authenticated: false,
+          wecom: { enabled: wecom.isConfigured() },
+          meeting: baseInfo
+        });
       }
-      if (m.status !== status) {
-        m.status = status;
-        m.updatedAt = Date.now();
-        recordAudit(authRes.user, 'meeting.status', m.id, status);
-        scheduleSave();
-        broadcast('changed', {});
-        notifyMeetingChange(m, status === 'cancelled' ? 'cancelled' : (status === 'done' ? 'done' : 'restored'), null, authRes.user);
+
+      const me = authRes.user;
+      const existing = m.checkins.find((c) => c.userId === me.id) || null;
+      const alreadyCheckedIn = !!(existing && existing.status !== 'leave');
+      const tokenCheck = meetings.verifyCheckinToken(m, token);
+      const isExpected = m.expectedUserIds.length === 0 || m.expectedUserIds.includes(me.id);
+
+      let blockedReason = '';
+      if (!alreadyCheckedIn) {
+        if (m.checkinStatus === 'pending') blockedReason = 'checkin_pending';
+        else if (m.checkinStatus === 'closed') blockedReason = 'checkin_closed';
+        else if (!tokenCheck.ok) blockedReason = tokenCheck.reason;
+        else if (!isExpected && !m.allowWalkIn) blockedReason = 'not_expected';
       }
-      return send(res, 200, { meeting: m });
-    }
-    // PATCH /api/meetings/:id/skip 周例会单场取消/恢复
-    if (method === 'PATCH' && parts.length === 4 && parts[3] === 'skip') {
-      const m = store.meetings.find((x) => x.id === parts[2]);
-      if (!m) return send(res, 404, { error: 'not found' });
-      const authRes = requireUser(req);
-      if (authRes.error) return send(res, 401, { error: authRes.error });
-      const body = await readBody(req);
-      const date = String(body.date || '');
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return send(res, 400, { error: 'invalid date' });
-      if (m.repeat !== 'weekly') return send(res, 400, { error: 'not weekly' });
-      const idx = m.skipDates.indexOf(date);
-      const wasSkipped = idx >= 0;
-      if (wasSkipped) m.skipDates.splice(idx, 1); else m.skipDates.push(date);
-      m.updatedAt = Date.now();
-      recordAudit(authRes.user, 'meeting.occurrence', m.id, wasSkipped ? 'restored' : 'cancelled');
-      scheduleSave();
-      broadcast('changed', {});
-      notifyMeetingChange(m, wasSkipped ? 'occurrenceRestored' : 'occurrenceCancelled', date, authRes.user);
-      return send(res, 200, { meeting: m });
-    }
-    // PATCH /api/meetings/:id/confirm RSVP 出席确认
-    if (method === 'PATCH' && parts.length === 4 && parts[3] === 'confirm') {
-      const m = store.meetings.find((x) => x.id === parts[2]);
-      if (!m) return send(res, 404, { error: 'not found' });
-      const authRes = requireUser(req);
-      if (authRes.error) return send(res, 401, { error: authRes.error });
-      const body = await readBody(req);
-      const value = body.value;
-      if (value !== 'yes' && value !== 'no') return send(res, 400, { error: 'invalid value' });
-      if (!m.confirmations) m.confirmations = {};
-      if (value === 'yes') m.confirmations[authRes.user.id] = 'yes';
-      else if (value === 'no') m.confirmations[authRes.user.id] = 'no';
-      else delete m.confirmations[authRes.user.id];
-      m.updatedAt = Date.now();
-      recordAudit(authRes.user, 'meeting.confirm', m.id, value);
-      scheduleSave();
-      broadcast('changed', {});
-      return send(res, 200, { meeting: m });
+
+      return send(res, 200, {
+        authenticated: true,
+        wecom: { enabled: wecom.isConfigured() },
+        user: meetings.sanitizeUser(me),
+        meeting: baseInfo,
+        canManage: meetings.canManageMeeting(me, m),
+        alreadyCheckedIn,
+        myRecord: existing,
+        tokenValid: tokenCheck.ok,
+        tokenReason: tokenCheck.ok ? '' : tokenCheck.reason,
+        canCheckin: !alreadyCheckedIn && !blockedReason,
+        blockedReason
+      });
     }
 
+    // POST /api/checkin/:id { token }
+    if (method === 'POST' && parts.length === 3) {
+      const authRes = requireUser(req);
+      if (authRes.error) return send(res, authRes.status, { error: authRes.error, code: 'login_required' });
+      const me = authRes.user;
+      const body = await readJsonBody(req);
+      const token = String(body.token || '').trim();
+
+      const existing = m.checkins.find((c) => c.userId === me.id);
+      if (existing && existing.status !== 'leave') {
+        return send(res, 200, {
+          alreadyCheckedIn: true,
+          record: existing,
+          stats: meetings.computeMeetingStats(m, store.users)
+        });
+      }
+      if (m.checkinStatus === 'pending') {
+        return send(res, 400, { error: 'check-in has not started yet', code: 'checkin_pending' });
+      }
+      if (m.checkinStatus === 'closed') {
+        return send(res, 400, { error: 'check-in is closed', code: 'checkin_closed' });
+      }
+      const tokenCheck = meetings.verifyCheckinToken(m, token);
+      if (!tokenCheck.ok) {
+        return send(res, 400, {
+          error: tokenCheck.reason === 'expired_token' ? 'QR code expired, please rescan' : 'invalid QR code token',
+          code: tokenCheck.reason
+        });
+      }
+      const inExpected = m.expectedUserIds.includes(me.id);
+      if (m.expectedUserIds.length > 0 && !inExpected && !m.allowWalkIn) {
+        return send(res, 403, { error: 'you are not on the attendee list', code: 'not_expected' });
+      }
+
+      const now = Date.now();
+      const status = meetings.resolveCheckinStatus(m, now);
+      const kind = (m.expectedUserIds.length === 0 || inExpected) ? 'expected' : 'walkin';
+
+      let record;
+      if (existing) {
+        existing.status = status;
+        existing.method = 'qr';
+        existing.kind = kind;
+        existing.checkedAt = now;
+        existing.name = me.name;
+        existing.nameEn = me.nameEn || '';
+        existing.department = me.department || '';
+        existing.wecomUserId = me.wecomUserId || '';
+        record = existing;
+      } else {
+        record = {
+          id: uid('c'),
+          userId: me.id,
+          wecomUserId: me.wecomUserId || '',
+          name: me.name,
+          nameEn: me.nameEn || '',
+          department: me.department || '',
+          kind,
+          status,
+          method: 'qr',
+          checkedAt: now,
+          operatorId: '',
+          operatorName: '',
+          note: ''
+        };
+        m.checkins.unshift(record);
+      }
+      m.updatedAt = now;
+      recordAudit(me, 'checkin.qr', m.id, `${m.title} (${status})`);
+      scheduleSave();
+      const stats = meetings.computeMeetingStats(m, store.users);
+      broadcast('checkin', { meetingId: m.id, record, stats });
+      broadcast('changed', {});
+      return send(res, 200, { alreadyCheckedIn: false, record, stats });
+    }
+  }
+
+  // 7. 会议与纪要管理：/api/meetings/*
+  if (parts[1] === 'meetings') {
+    // POST /api/meetings （全员可发起）
     if (method === 'POST' && parts.length === 2) {
       const authRes = requireUser(req);
-      if (authRes.error) return send(res, 401, { error: authRes.error });
-      const body = await readBody(req);
-      const { meeting: mt, error } = cleanMeetingInput(body);
+      if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+      const body = await readJsonBody(req);
+      const { meeting: mt, error } = meetings.cleanMeetingInput(body);
       if (error) return send(res, 400, { error });
       const now = Date.now();
       const m = {
         id: uid('m'),
         ...mt,
-        status: 'planned',
-        skipDates: [],
-        confirmations: {},
-        createdBy: authRes.user.id,
+        organizerId: authRes.user.id,
+        qrSecret: meetings.generateSecret(),
+        checkins: [],
+        minutes: { content: '', updatedAt: 0, updatedById: '', updatedByName: '', attachments: [] },
         createdAt: now,
         updatedAt: now
       };
-      store.meetings.push(m);
-      learnDictionaries(m);
+      store.meetings.unshift(m);
       recordAudit(authRes.user, 'meeting.create', m.id, m.title);
       scheduleSave();
       broadcast('changed', {});
-      notifyMeetingChange(m, 'created', null, authRes.user);
-      checkReminders();
-      return send(res, 200, { meeting: m });
+      return send(res, 200, { meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) });
     }
-    if (method === 'PATCH' && parts.length === 3) {
+
+    if (parts.length >= 3) {
       const m = store.meetings.find((x) => x.id === parts[2]);
       if (!m) return send(res, 404, { error: 'not found' });
-      const authRes = requireUser(req);
-      if (authRes.error) return send(res, 401, { error: authRes.error });
-      const body = await readBody(req);
-      const { meeting: mt, error } = cleanMeetingInput(body);
-      if (error) return send(res, 400, { error });
-      const oldM = Object.assign({}, m);
-      Object.assign(m, mt, { updatedAt: Date.now() });
-      learnDictionaries(m);
-      recordAudit(authRes.user, 'meeting.update', m.id, m.title);
-      scheduleSave();
-      broadcast('changed', {});
-      const action = meetingDiffAction(oldM, m);
-      if (action) notifyMeetingChange(m, action, null, authRes.user);
-      checkReminders();
-      return send(res, 200, { meeting: m });
-    }
-    if (method === 'DELETE' && parts.length === 3) {
-      const authRes = requireUser(req);
-      if (authRes.error) return send(res, 401, { error: authRes.error });
-      const body = await readBody(req);
-      const idx = store.meetings.findIndex((x) => x.id === parts[2]);
-      if (idx < 0) return send(res, 404, { error: 'not found' });
-      const removed = store.meetings[idx];
-      store.meetings.splice(idx, 1);
-      recordAudit(authRes.user, 'meeting.delete', removed.id, removed.title);
-      scheduleSave();
-      broadcast('changed', {});
-      notifyMeetingChange(removed, 'deleted', null, authRes.user);
-      checkReminders();
-      return send(res, 200, { ok: true });
-    }
-  }
 
-  // 字典管理：POST /api/dictionaries/countries|types {value}
-  if (parts[1] === 'dictionaries' && parts.length === 3 && method === 'POST') {
-    const kind = parts[2];
-    if (kind !== 'countries' && kind !== 'types') return send(res, 404, { error: 'not found' });
-    const authRes = requireUser(req);
-    if (authRes.error) return send(res, 401, { error: authRes.error });
-    const body = await readBody(req);
-    const val = String(body.value || '').trim();
-    if (!val) return send(res, 400, { error: 'value required' });
-    if (!store.dictionaries[kind].includes(val)) {
-      store.dictionaries[kind].push(val);
-      scheduleSave();
-      broadcast('changed', {});
-    }
-    return send(res, 200, { list: store.dictionaries[kind] });
-  }
-
-  // 企业微信 OAuth
-  if (parts[1] === 'wecom' && parts.length === 3) {
-    if (parts[2] === 'auth' && method === 'GET') {
-      if (!wecom.isConfigured()) return send(res, 400, { error: 'wecom not configured' });
-      return send(res, 200, { url: wecom.buildAuthUrl(newOauthState()) });
-    }
-    if (parts[2] === 'qr' && method === 'GET') {
-      if (!wecom.isConfigured()) return send(res, 400, { error: 'wecom not configured' });
-      const url = wecom.buildQrAuthUrl(newOauthState('', 'qr'));
-      if (!url) return send(res, 400, { error: 'wecom QR login not configured' });
-      return send(res, 200, { url });
-    }
-    if (parts[2] === 'cb' && method === 'GET') {
-      const code = url.searchParams.get('code') || '';
-      const state = url.searchParams.get('state') || '';
-      let html;
-      const oauthState = consumeOauthState(state);
-      if (!oauthState) {
-        html = cbPage('oauth state 无效，请重新登录（请在页面内重新打开应用）', false);
-      } else if (!code) {
-        html = cbPage('未获取到授权码，请重试', false);
-      } else {
-        try {
-          const identity = await wecom.getUserByCode(code);
-          const wecomUserId = users.normalizeWecomUserId(identity && identity.userId);
-          if (!identity || (!identity.userTicket && oauthState.mode !== 'qr')) {
-            html = cbPage('企业微信授权未完成，或账号不在该应用可见范围内，请确认后重试', false);
-            return sendText(res, 403, html, 'text/html; charset=utf-8');
-          }
-
-          let u;
-          if (oauthState.bindUserId) {
-            const binding = users.validateCurrentUserWecomBinding(store.users, oauthState.bindUserId, wecomUserId);
-            if (binding.error) {
-              html = cbPage('企业微信绑定失败：' + binding.error, false);
-              return sendText(res, 400, html, 'text/html; charset=utf-8');
-            }
-            u = binding.user;
-            if (binding.status === 'ready') {
-              try {
-                createBackup('wecom-oauth-bind');
-              } catch (e) {
-                html = cbPage('企业微信绑定失败：无法创建数据备份', false);
-                return sendText(res, 500, html, 'text/html; charset=utf-8');
-              }
-              u.wecomUserId = binding.wecomUserId;
-              await flushSave();
-              broadcast('changed', {});
-            }
-          } else {
-            const loginMember = users.resolveWecomLoginMember(store.users, wecomUserId);
-            if (loginMember.error) {
-              html = cbPage('该企业微信账号对应成员已停用或授权信息无效，请联系管理员', false);
-              return sendText(res, 403, html, 'text/html; charset=utf-8');
-            }
-            if (loginMember.status === 'new') {
-              try {
-                createBackup('wecom-oauth-provision');
-              } catch (e) {
-                html = cbPage('首次企业微信登录失败：无法创建数据备份', false);
-                return sendText(res, 500, html, 'text/html; charset=utf-8');
-              }
-              u = {
-                id: uid('u'),
-                name: loginMember.wecomUserId,
-                nameEn: '',
-                wecomUserId: loginMember.wecomUserId,
-                email: '',
-                role: 'member',
-                active: true,
-                offDays: [],
-                passwordHash: auth.hashPassword(defaultPassword()),
-                createdAt: Date.now()
-              };
-              store.users.push(u);
-              await flushSave();
-              broadcast('changed', {});
-            } else {
-              u = loginMember.user;
-            }
-          }
-          if (u) {
-            recordAudit(u, oauthState.bindUserId ? 'auth.wecom.bind' : (oauthState.mode === 'qr' ? 'auth.login.wecom_qr' : 'auth.login.wecom'));
-            await flushSave();
-            const token = auth.createSession(u.id);
-            const base = CONFIG.wecom.publicBase || '/';
-            html = cbPage('', true, `location.href='${base}';`);
-            return sendText(res, 200, html, 'text/html; charset=utf-8', { 'Set-Cookie': sessionCookie(token) });
-          }
-          html = cbPage('企业微信登录失败，请联系管理员', false);
-        } catch (e) {
-          html = cbPage('企业微信验证失败：' + (e && e.message ? e.message : '未知错误') + '（请检查应用 Secret 与服务器IP白名单）', false);
-        }
+      // GET /api/meetings/:id
+      if (method === 'GET' && parts.length === 3) {
+        const authRes = requireUser(req);
+        if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+        return send(res, 200, { meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) });
       }
-      return sendText(res, 200, html, 'text/html; charset=utf-8');
+
+      // PATCH /api/meetings/:id
+      if (method === 'PATCH' && parts.length === 3) {
+        const authRes = requireUser(req);
+        if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+        if (!meetings.canManageMeeting(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
+        const body = await readJsonBody(req);
+        const { meeting: mt, error } = meetings.cleanMeetingInput(body, { existing: m });
+        if (error) return send(res, 400, { error });
+        Object.assign(m, mt, { updatedAt: Date.now() });
+        recordAudit(authRes.user, 'meeting.update', m.id, m.title);
+        scheduleSave();
+        broadcast('changed', {});
+        return send(res, 200, { meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) });
+      }
+
+      // DELETE /api/meetings/:id
+      if (method === 'DELETE' && parts.length === 3) {
+        const authRes = requireUser(req);
+        if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+        if (!meetings.canManageMeeting(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
+        const idx = store.meetings.findIndex((x) => x.id === m.id);
+        store.meetings.splice(idx, 1);
+        uploads.removeMeetingUploads(UPLOADS_DIR, m.id);
+        recordAudit(authRes.user, 'meeting.delete', m.id, m.title);
+        scheduleSave();
+        broadcast('changed', {});
+        return send(res, 200, { ok: true });
+      }
+
+      // PATCH /api/meetings/:id/status
+      if (method === 'PATCH' && parts.length === 4 && parts[3] === 'status') {
+        const authRes = requireUser(req);
+        if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+        if (!meetings.canManageMeeting(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
+        const body = await readJsonBody(req);
+        if (!meetings.CHECKIN_STATUSES.includes(body.checkinStatus)) {
+          return send(res, 400, { error: 'invalid checkinStatus' });
+        }
+        m.checkinStatus = body.checkinStatus;
+        m.updatedAt = Date.now();
+        recordAudit(authRes.user, 'meeting.status', m.id, `${m.title} -> ${m.checkinStatus}`);
+        scheduleSave();
+        broadcast('changed', {});
+        return send(res, 200, { meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) });
+      }
+
+      // GET /api/meetings/:id/qr （签发签到码与矢量 SVG）
+      if (method === 'GET' && parts.length === 4 && parts[3] === 'qr') {
+        const authRes = requireUser(req);
+        if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+        if (!meetings.canManageMeeting(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
+        const now = Date.now();
+        const issued = meetings.createCheckinToken(m, now);
+        const checkinUrl = `${getPublicBase(req)}/checkin?id=${encodeURIComponent(m.id)}&t=${encodeURIComponent(issued.token)}`;
+        const svg = qrcode.toSvg(checkinUrl, { quietZone: 4, fg: '#15241F', bg: '#FFFFFF' });
+        return send(res, 200, {
+          meetingId: m.id,
+          checkinStatus: m.checkinStatus,
+          ...issued,
+          url: checkinUrl,
+          svg,
+          serverNow: now
+        });
+      }
+
+      // POST /api/meetings/:id/qr/rotate （立即作废旧二维码）
+      if (method === 'POST' && parts.length === 5 && parts[3] === 'qr' && parts[4] === 'rotate') {
+        const authRes = requireUser(req);
+        if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+        if (!meetings.canManageMeeting(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
+        m.qrSecret = meetings.generateSecret();
+        m.updatedAt = Date.now();
+        recordAudit(authRes.user, 'meeting.qr.rotate', m.id, m.title);
+        scheduleSave();
+        broadcast('changed', {});
+        const now = Date.now();
+        const issued = meetings.createCheckinToken(m, now);
+        const checkinUrl = `${getPublicBase(req)}/checkin?id=${encodeURIComponent(m.id)}&t=${encodeURIComponent(issued.token)}`;
+        const svg = qrcode.toSvg(checkinUrl, { quietZone: 4, fg: '#15241F', bg: '#FFFFFF' });
+        return send(res, 200, {
+          meetingId: m.id,
+          checkinStatus: m.checkinStatus,
+          ...issued,
+          url: checkinUrl,
+          svg,
+          serverNow: now
+        });
+      }
+
+      // POST /api/meetings/:id/checkins/manual （人工补签 / 请假 / 外部人员登记）
+      if (method === 'POST' && parts.length === 5 && parts[3] === 'checkins' && parts[4] === 'manual') {
+        const authRes = requireUser(req);
+        if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+        if (!meetings.canManageMeeting(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
+        const body = await readJsonBody(req);
+        const status = meetings.RECORD_STATUSES.includes(body.status) ? body.status : 'manual';
+        const note = String(body.note || '').trim().slice(0, 200);
+        const now = Date.now();
+
+        let record;
+        if (body.isGuest || !body.userId) {
+          const guestName = String(body.name || '').trim().slice(0, 60);
+          if (!guestName) return send(res, 400, { error: 'guest name required' });
+          record = {
+            id: uid('c'),
+            userId: '',
+            wecomUserId: '',
+            name: guestName,
+            nameEn: String(body.nameEn || '').trim().slice(0, 60),
+            department: String(body.department || '').trim().slice(0, 80),
+            kind: 'guest',
+            status: status === 'leave' ? 'manual' : status,
+            method: 'manual',
+            checkedAt: now,
+            operatorId: authRes.user.id,
+            operatorName: authRes.user.name,
+            note
+          };
+          m.checkins.unshift(record);
+          recordAudit(authRes.user, 'checkin.guest', m.id, `${m.title}: ${guestName}`);
+        } else {
+          const targetUser = store.users.find((u) => u.id === body.userId);
+          if (!targetUser) return send(res, 404, { error: 'user not found' });
+          const inExpected = m.expectedUserIds.includes(targetUser.id);
+          const kind = (m.expectedUserIds.length === 0 || inExpected) ? 'expected' : 'walkin';
+          const existing = m.checkins.find((c) => c.userId === targetUser.id);
+          if (existing) {
+            existing.status = status;
+            existing.method = 'manual';
+            existing.kind = kind;
+            existing.checkedAt = now;
+            existing.operatorId = authRes.user.id;
+            existing.operatorName = authRes.user.name;
+            existing.note = note;
+            record = existing;
+          } else {
+            record = {
+              id: uid('c'),
+              userId: targetUser.id,
+              wecomUserId: targetUser.wecomUserId || '',
+              name: targetUser.name,
+              nameEn: targetUser.nameEn || '',
+              department: targetUser.department || '',
+              kind,
+              status,
+              method: 'manual',
+              checkedAt: now,
+              operatorId: authRes.user.id,
+              operatorName: authRes.user.name,
+              note
+            };
+            m.checkins.unshift(record);
+          }
+          recordAudit(authRes.user, 'checkin.manual', m.id, `${m.title}: ${targetUser.name} (${status})`);
+        }
+
+        m.updatedAt = now;
+        scheduleSave();
+        const stats = meetings.computeMeetingStats(m, store.users);
+        broadcast('checkin', { meetingId: m.id, record, stats });
+        broadcast('changed', {});
+        return send(res, 200, { record, meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) });
+      }
+
+      // DELETE /api/meetings/:id/checkins/:recordId
+      if (method === 'DELETE' && parts.length === 5 && parts[3] === 'checkins') {
+        const authRes = requireUser(req);
+        if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+        if (!meetings.canManageMeeting(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
+        const idx = m.checkins.findIndex((c) => c.id === parts[4]);
+        if (idx < 0) return send(res, 404, { error: 'checkin record not found' });
+        const removed = m.checkins.splice(idx, 1)[0];
+        m.updatedAt = Date.now();
+        recordAudit(authRes.user, 'checkin.delete', m.id, `${m.title}: ${removed.name}`);
+        scheduleSave();
+        broadcast('changed', {});
+        return send(res, 200, { ok: true, meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) });
+      }
+
+      // GET /api/meetings/:id/export.csv
+      if (method === 'GET' && parts.length === 4 && parts[3] === 'export.csv') {
+        const authRes = requireUser(req);
+        if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+        const lang = url.searchParams.get('lang') === 'en' ? 'en' : 'zh';
+        const csv = meetings.buildCheckinCsv(m, store.users, lang);
+        const fileName = `${m.date}_${m.title}_签到表.csv`.replace(/[\r\n"/\\<>:*?|]/g, '_');
+        return sendText(res, 200, csv, 'text/csv; charset=utf-8', {
+          'Content-Disposition': `attachment; filename="checkin-${m.id}.csv"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+          'X-Content-Type-Options': 'nosniff'
+        });
+      }
+
+      // PUT /api/meetings/:id/minutes （编辑/粘贴会议纪要正文）
+      if (method === 'PUT' && parts.length === 4 && parts[3] === 'minutes') {
+        const authRes = requireUser(req);
+        if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+        if (!meetings.canManageMeeting(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
+        const body = await readJsonBody(req);
+        const content = String(body.content || '').slice(0, 100000);
+        const now = Date.now();
+        m.minutes.content = content;
+        m.minutes.updatedAt = now;
+        m.minutes.updatedById = authRes.user.id;
+        m.minutes.updatedByName = authRes.user.name;
+        m.updatedAt = now;
+        recordAudit(authRes.user, 'minutes.update', m.id, m.title);
+        scheduleSave();
+        broadcast('changed', {});
+        return send(res, 200, { minutes: m.minutes, meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) });
+      }
+
+      // POST /api/meetings/:id/minutes/files （上传纪要附件，原始二进制流 + X-File-Name 头）
+      if (method === 'POST' && parts.length === 5 && parts[3] === 'minutes' && parts[4] === 'files') {
+        const authRes = requireUser(req);
+        if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+        if (!meetings.canManageMeeting(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
+        let rawName = '';
+        try {
+          rawName = decodeURIComponent(String(req.headers['x-file-name'] || ''));
+        } catch (e) {
+          rawName = String(req.headers['x-file-name'] || '');
+        }
+        if (!rawName) return send(res, 400, { error: 'X-File-Name header required' });
+        const buffer = await readRawBody(req, uploads.MAX_FILE_SIZE);
+        const saved = uploads.saveAttachment(UPLOADS_DIR, m.id, rawName, buffer, authRes.user);
+        if (saved.error) return send(res, 400, { error: saved.error });
+        m.minutes.attachments.unshift(saved.attachment);
+        m.minutes.updatedAt = Date.now();
+        m.minutes.updatedById = authRes.user.id;
+        m.minutes.updatedByName = authRes.user.name;
+        m.updatedAt = Date.now();
+        recordAudit(authRes.user, 'minutes.file.upload', m.id, saved.attachment.originalName);
+        scheduleSave();
+        broadcast('changed', {});
+        return send(res, 200, { attachment: saved.attachment, meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) });
+      }
+
+      // GET /api/meetings/:id/minutes/files/:fileId （下载或安全预览纪要附件）
+      if (method === 'GET' && parts.length === 6 && parts[3] === 'minutes' && parts[4] === 'files') {
+        const authRes = requireUser(req);
+        if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+        const att = (m.minutes.attachments || []).find((a) => a.id === parts[5]);
+        if (!att) return send(res, 404, { error: 'file not found' });
+        const fp = uploads.resolveAttachmentPath(UPLOADS_DIR, m.id, att.storedName);
+        if (!fs.existsSync(fp)) return send(res, 404, { error: 'file missing on disk' });
+        const inline = url.searchParams.get('inline') === '1';
+        const data = fs.readFileSync(fp);
+        res.writeHead(200, {
+          'Content-Type': att.mimeType || 'application/octet-stream',
+          'Content-Length': data.length,
+          'Content-Disposition': uploads.contentDisposition(att.originalName, inline),
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'private, max-age=300'
+        });
+        res.end(data);
+        return;
+      }
+
+      // DELETE /api/meetings/:id/minutes/files/:fileId
+      if (method === 'DELETE' && parts.length === 6 && parts[3] === 'minutes' && parts[4] === 'files') {
+        const authRes = requireUser(req);
+        if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+        if (!meetings.canManageMeeting(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
+        const idx = (m.minutes.attachments || []).findIndex((a) => a.id === parts[5]);
+        if (idx < 0) return send(res, 404, { error: 'file not found' });
+        const [removed] = m.minutes.attachments.splice(idx, 1);
+        uploads.removeAttachmentFile(UPLOADS_DIR, m.id, removed.storedName);
+        m.minutes.updatedAt = Date.now();
+        m.minutes.updatedById = authRes.user.id;
+        m.minutes.updatedByName = authRes.user.name;
+        m.updatedAt = Date.now();
+        recordAudit(authRes.user, 'minutes.file.delete', m.id, removed.originalName);
+        scheduleSave();
+        broadcast('changed', {});
+        return send(res, 200, { ok: true, meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) });
+      }
+
+      // POST /api/meetings/:id/notify （企业微信推送：签到提醒未到人员 / 纪要已上传通知）
+      if (method === 'POST' && parts.length === 4 && parts[3] === 'notify') {
+        const authRes = requireUser(req);
+        if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+        if (!meetings.canManageMeeting(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
+        if (!wecom.isConfigured()) return send(res, 400, { error: 'wecom not configured' });
+        const body = await readJsonBody(req);
+        const kind = body.kind === 'minutes' ? 'minutes' : 'remind';
+        const stats = meetings.computeMeetingStats(m, store.users);
+        const base = getPublicBase(req);
+
+        let targetIds = [];
+        let card;
+        if (kind === 'remind') {
+          targetIds = stats.absentUsers.map((u) => u.wecomUserId).filter(Boolean);
+          if (!targetIds.length) return send(res, 400, { error: 'no un-checked-in WeCom members to remind' });
+          card = {
+            title: `会议签到提醒：${m.title}`,
+            description: `<div class="gray">${escapeCardText(m.date)} ${escapeCardText(m.startTime)}-${escapeCardText(m.endTime)}${m.location ? ' · ' + escapeCardText(m.location) : ''}</div><div class="normal">您尚未完成本场会议签到，请前往会场扫描大屏二维码签到。</div>`,
+            url: `${base}/?meeting=${encodeURIComponent(m.id)}`,
+            buttonText: '查看会议'
+          };
+        } else {
+          if (!meetings.hasMinutes(m)) return send(res, 400, { error: 'please upload minutes first' });
+          const memberIdSet = new Set([
+            ...m.expectedUserIds,
+            ...m.checkins.map((c) => c.userId).filter(Boolean)
+          ]);
+          targetIds = [...memberIdSet]
+            .map((id) => store.users.find((u) => u.id === id))
+            .map((u) => u && u.wecomUserId)
+            .filter(Boolean);
+          if (!targetIds.length) return send(res, 400, { error: 'no WeCom members to notify' });
+          const preview = String(m.minutes.content || '').trim().slice(0, 80);
+          const attHint = m.minutes.attachments.length ? `（含 ${m.minutes.attachments.length} 份附件）` : '';
+          card = {
+            title: `会议纪要已归档：${m.title}`,
+            description: `<div class="gray">${escapeCardText(m.date)} ${escapeCardText(m.startTime)}-${escapeCardText(m.endTime)} ${escapeCardText(attHint)}</div><div class="normal">${escapeCardText(preview || '请点击查看并下载完整会议纪要。')}</div>`,
+            url: `${base}/?meeting=${encodeURIComponent(m.id)}&view=minutes`,
+            buttonText: '查看纪要'
+          };
+        }
+
+        try {
+          await wecom.sendTextCardMessage([...new Set(targetIds)], card);
+        } catch (e) {
+          return send(res, 502, { error: formatWecomApiError(e) });
+        }
+        recordAudit(authRes.user, `wecom.notify.${kind}`, m.id, `${m.title} (${targetIds.length}人)`);
+        scheduleSave();
+        return send(res, 200, { ok: true, sentCount: new Set(targetIds).size });
+      }
     }
   }
 
-  // 全量恢复备份（仅管理员）
+  // 8. 数据备份导出与恢复（仅管理员）
+  if (parts[1] === 'export' && method === 'GET' && parts.length === 2) {
+    const authRes = requireUser(req, 'admin');
+    if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+    recordAudit(authRes.user, 'backup.export');
+    scheduleSave();
+    return send(res, 200, store);
+  }
+
   if (parts[1] === 'import' && method === 'POST' && parts.length === 2) {
     const authRes = requireUser(req, 'admin');
-    if (authRes.error) return send(res, authRes.error === 'permission denied' ? 403 : 401, { error: authRes.error });
-    const body = await readBody(req, 8 * 1024 * 1024);
+    if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+    const body = await readJsonBody(req, 10 * 1024 * 1024);
     if (!Array.isArray(body.users) || !Array.isArray(body.meetings)) {
       return send(res, 400, { error: 'invalid backup' });
     }
-    const imported = normalizeStore({
-      users: body.users,
-      meetings: body.meetings,
-      dictionaries: body.dictionaries,
-      meta: body.meta
-    });
+    const imported = meetings.normalizeStore(body);
     if (users.findDuplicateWecomUserId(imported.users)) {
       return send(res, 400, { error: 'duplicate wecom user id in backup' });
     }
+    try { createBackup('before-import'); } catch (e) { /* 继续 */ }
     store = imported;
     ensurePasswordHashes();
-    notified.clear();
-    scheduleSave();
+    recordAudit(authRes.user, 'backup.import');
+    await flushSave();
     broadcast('changed', {});
     return send(res, 200, { ok: true });
   }
 
-  // 设置（全局，仅管理员）
-  if (parts[1] === 'settings' && method === 'PATCH') {
+  // 9. 系统设置（仅管理员）
+  if (parts[1] === 'settings' && method === 'PATCH' && parts.length === 2) {
     const authRes = requireUser(req, 'admin');
-    if (authRes.error) return send(res, authRes.error === 'permission denied' ? 403 : 401, { error: authRes.error });
-    const body = await readBody(req);
-    if (typeof body.reminderMinutes === 'number') {
-      store.meta.reminderMinutes = Math.max(0, Math.min(120, Math.round(body.reminderMinutes)));
+    if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+    const body = await readJsonBody(req);
+    if (body.defaultQrMode === 'dynamic' || body.defaultQrMode === 'static') {
+      store.meta.defaultQrMode = body.defaultQrMode;
     }
-    if (typeof body.reminderSound === 'boolean') store.meta.reminderSound = body.reminderSound;
-    if (typeof body.timezone === 'string' && TIMEZONES.includes(body.timezone)) {
-      store.meta.timezone = body.timezone;
+    if (typeof body.defaultQrRefreshSeconds === 'number') {
+      store.meta.defaultQrRefreshSeconds = Math.max(30, Math.min(300, Math.round(body.defaultQrRefreshSeconds)));
     }
+    if (typeof body.defaultLateGraceMinutes === 'number') {
+      store.meta.defaultLateGraceMinutes = Math.max(0, Math.min(180, Math.round(body.defaultLateGraceMinutes)));
+    }
+    recordAudit(authRes.user, 'settings.update');
     scheduleSave();
     broadcast('changed', {});
-    checkReminders();
     return send(res, 200, { meta: store.meta });
   }
 
   return send(res, 404, { error: 'not found' });
 }
 
-/* ------------------------------ 启动 ------------------------------ */
+/* ------------------------------ HTTP 服务启动 ------------------------------ */
 
 function getLANIPs() {
   const list = [];
@@ -1221,8 +1480,11 @@ const server = http.createServer(async (req, res) => {
       serveStatic(req, res, p);
     }
   } catch (e) {
+    if (e && e.statusCode) {
+      return send(res, e.statusCode, { error: e.message || 'bad request' });
+    }
     reportRuntimeError('http.request', e);
-    send(res, 500, { error: 'server error' });
+    if (!res.headersSent) send(res, 500, { error: 'server error' });
   }
 });
 
@@ -1244,21 +1506,20 @@ server.listen(PORT, () => {
   ensurePasswordHashes();
   cacheStatic();
   maybeBackup();
-  checkReminders();
   const timer = setInterval(() => {
-    try { checkReminders(); auth.cleanupSessions(); } catch (e) { reportRuntimeError('reminder.scheduler', e); }
-  }, 30000);
+    try { auth.cleanupSessions(); cleanupOauthStates(); } catch (e) { reportRuntimeError('cleanup.scheduler', e); }
+  }, 60000);
   timer.unref();
   console.log('==============================================');
-  console.log('  会议排班台 MeetingBoard 已启动');
+  console.log('  企业微信会议签到台 MeetingSign 已启动');
   console.log('  本机访问:   http://localhost:' + PORT);
   for (const ip of getLANIPs()) {
     console.log('  局域网访问: http://' + ip + ':' + PORT);
   }
   console.log('  数据文件:   ' + DATA_FILE);
+  console.log('  纪要附件:   ' + UPLOADS_DIR);
   console.log('  自动备份:   ' + BACKUP_DIR);
   console.log('  账号登录:   用户名=成员姓名，初始密码=' + defaultPassword());
   console.log('  企业微信:   ' + (wecom.isConfigured() ? '已启用' : '未配置（config.json）'));
-  console.log('  邮件提醒:   ' + (mail.isConfigured() ? '已启用' : '未配置（config.json）'));
   console.log('==============================================');
 });

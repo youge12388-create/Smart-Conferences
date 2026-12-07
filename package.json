@@ -1,7 +1,7 @@
 {
-  "name": "meetingboard",
-  "version": "1.0.0",
-  "description": "会议排班台 MeetingBoard - 多人会议排班、统计与提醒工具（零依赖）",
+  "name": "meetingsign",
+  "version": "2.0.0",
+  "description": "企业微信会议签到台 MeetingSign - 企微扫码签到、投屏大屏与会议纪要归档系统（零依赖）",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

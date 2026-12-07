@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-title 会议排班台 MeetingBoard
+title 会议签到台 MeetingSign
 
 where node >nul 2>nul
 if %errorlevel%==0 (
@@ -29,7 +29,7 @@ if %errorlevel%==0 (
 )
 
 echo.
-echo 正在启动会议排班台 Starting MeetingBoard...
+echo 正在启动企业微信会议签到台 Starting MeetingSign...
 echo 启动后请在浏览器打开  http://localhost:3000
 echo 局域网其他成员请访问  http://本机IP:3000 （本机IP见下方提示）
 "%NODE_CMD%" server.js

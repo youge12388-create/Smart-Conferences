@@ -24,35 +24,35 @@ function freePort() {
   });
 }
 
-async function api(method, pathname, { body, cookie } = {}) {
-  const headers = {};
+async function api(method, pathname, { body, cookie, headers: extraHeaders, rawBody } = {}) {
+  const headers = { ...(extraHeaders || {}) };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (cookie) headers.Cookie = cookie;
   const res = await fetch(base + pathname, {
     method,
     headers,
-    body: body === undefined ? undefined : JSON.stringify(body)
+    body: rawBody !== undefined ? rawBody : (body === undefined ? undefined : JSON.stringify(body))
   });
   const text = await res.text();
   let json = null;
   try { json = JSON.parse(text); } catch { json = null; }
   const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
-  return { status: res.status, json, text, setCookie: setCookies.join(';') };
+  return { status: res.status, headers: res.headers, json, text, setCookie: setCookies.join(';') };
 }
 
 function sessionCookie(setCookieHeader) {
-  const m = /mb_session=([^;]+)/.exec(setCookieHeader || '');
-  return m ? `mb_session=${m[1]}` : '';
+  const m = /ms_session=([^;]+)/.exec(setCookieHeader || '');
+  return m ? `ms_session=${m[1]}` : '';
 }
 
-async function loginAs(name) {
-  const r = await api('POST', '/api/auth/login', { body: { username: name, password: 'mb@123456' } });
+async function loginAs(name, password = 'ms@123456') {
+  const r = await api('POST', '/api/auth/login', { body: { username: name, password } });
   assert.equal(r.status, 200, 'login failed: ' + r.text);
-  return sessionCookie(r.setCookie);
+  return { cookie: sessionCookie(r.setCookie), user: r.json.user };
 }
 
 before(async () => {
-  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-server-test-'));
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ms-server-test-'));
   for (const name of ['server.js', 'lib', 'public']) {
     fs.cpSync(path.join(ROOT, name), path.join(tempDir, name), { recursive: true });
   }
@@ -64,11 +64,11 @@ before(async () => {
     stdio: 'ignore'
   });
   let ready = false;
-  for (let i = 0; i < 50; i += 1) {
+  for (let i = 0; i < 60; i += 1) {
     try {
-      const r = await api('GET', '/api/bootstrap');
+      const r = await api('GET', '/healthz');
       if (r.status === 200) { ready = true; break; }
-    } catch { /* not up yet */ }
+    } catch { /* wait */ }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   assert.ok(ready, 'server did not become ready');
@@ -79,292 +79,187 @@ after(async () => {
     child.kill();
     await Promise.race([
       new Promise((resolve) => child.once('exit', resolve)),
-      new Promise((resolve) => setTimeout(resolve, 3000))
+      new Promise((resolve) => setTimeout(resolve, 2000))
     ]);
   }
-  if (tempDir) {
-    try { fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); } catch { /* best effort */ }
-  }
+  if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
 });
 
-test('静态资源、未认证 bootstrap 与未知路由', async () => {
+test('静态页面、健康检查与未登录边界', async () => {
+  assert.equal((await api('GET', '/healthz')).status, 200);
+  assert.equal((await api('GET', '/')).status, 200);
+  assert.equal((await api('GET', '/screen')).status, 200);
+  assert.equal((await api('GET', '/checkin')).status, 200);
+
   const boot = await api('GET', '/api/bootstrap');
   assert.equal(boot.status, 200);
-  assert.deepEqual(
-    { authenticated: boot.json.authenticated, version: boot.json.version },
-    { authenticated: false, version: 2 }
-  );
-  assert.equal(boot.json.wecom.enabled, false);
-  assert.equal(boot.json.mail.enabled, false);
+  assert.equal(boot.json.authenticated, false);
+  assert.equal(boot.json.users, undefined);
 
-  const home = await fetch(base + '/');
-  assert.equal(home.status, 200);
-  assert.match(home.headers.get('content-type'), /text\/html/);
-
-  const datesJs = await fetch(base + '/dates.js');
-  assert.equal(datesJs.status, 200);
-  assert.match(datesJs.headers.get('content-type'), /javascript/);
-
-  const missing = await fetch(base + '/no-such.js');
-  assert.equal(missing.status, 404);
-
-  const unknown = await api('GET', '/api/whatever');
-  assert.equal(unknown.status, 404);
+  // SSE 未登录拒绝
+  const sse = await api('GET', '/api/events');
+  assert.equal(sse.status, 401);
 });
 
-test('登录/登出与会话校验', async () => {
-  const bad = await api('POST', '/api/auth/login', { body: { username: '管理员', password: 'wrong' } });
-  assert.equal(bad.status, 401);
-  assert.equal(bad.json.error, 'invalid credentials');
-
-  const login = await api('POST', '/api/auth/login', { body: { username: '管理员', password: 'mb@123456' } });
-  assert.equal(login.status, 200);
-  assert.equal(login.json.user.role, 'admin');
-  const cookie = sessionCookie(login.setCookie);
-  assert.ok(cookie);
-
-  const authed = await api('GET', '/api/bootstrap', { cookie });
-  assert.equal(authed.json.authenticated, true);
-  assert.equal(authed.json.me, 'u_admin');
-  assert.ok(Array.isArray(authed.json.users));
-  assert.ok(Array.isArray(authed.json.meetings));
-
-  const out = await api('POST', '/api/auth/logout', { cookie });
-  assert.equal(out.status, 200);
-  const afterOut = await api('GET', '/api/bootstrap', { cookie });
-  assert.equal(afterOut.json.authenticated, false);
-});
-
-test('成员管理：权限、企微 ID 去重、删除清理', async () => {
+test('完整业务闭环：全员建会、权限边界、动态二维码防代签、扫码签到、补签、纪要正文与附件、导出CSV', async () => {
   const admin = await loginAs('管理员');
+  assert.equal(admin.user.passwordHash, undefined, 'passwordHash must never be exposed');
 
-  const noName = await api('POST', '/api/users', { body: { name: '  ' }, cookie: admin });
-  assert.equal(noName.status, 400);
+  // 管理员创建 3 名普通员工
+  const aliceRes = await api('POST', '/api/users', { cookie: admin.cookie, body: { name: '张三', nameEn: 'Alice', department: '运营部' } });
+  const bobRes = await api('POST', '/api/users', { cookie: admin.cookie, body: { name: '李四', nameEn: 'Bob', department: '行政部' } });
+  const carolRes = await api('POST', '/api/users', { cookie: admin.cookie, body: { name: '王五', nameEn: 'Carol', department: '市场部' } });
+  assert.equal(aliceRes.status, 200);
+  assert.equal(bobRes.status, 200);
+  assert.equal(carolRes.status, 200);
+  const aliceId = aliceRes.json.user.id;
+  const bobId = bobRes.json.user.id;
+  const carolId = carolRes.json.user.id;
 
-  const create = await api('POST', '/api/users', {
-    body: { name: '张三', nameEn: 'Zhang San', wecomUserId: 'ZhangWei' },
-    cookie: admin
-  });
-  assert.equal(create.status, 200);
-  const memberId = create.json.user.id;
+  const alice = await loginAs('Alice');
+  const bob = await loginAs('Bob');
+  const carol = await loginAs('Carol');
 
-  const dup = await api('POST', '/api/users', { body: { name: '李四', wecomUserId: ' ZhangWei ' }, cookie: admin });
-  assert.equal(dup.status, 400);
-  assert.equal(dup.json.error, 'wecom user id already bound');
-
-  const member = await loginAs('张三');
-  const memberForbidden = await api('PATCH', '/api/settings', { body: { reminderMinutes: 30 }, cookie: member });
-  assert.equal(memberForbidden.status, 403);
-
-  const memberSelfEdit = await api('PATCH', `/api/users/${memberId}`, {
-    body: { nameEn: 'ZS', email: 'zs@example.com' },
-    cookie: member
-  });
-  assert.equal(memberSelfEdit.status, 200);
-
-  const memberEditOther = await api('PATCH', '/api/users/u_admin', { body: { name: 'Hacked' }, cookie: member });
-  assert.equal(memberEditOther.status, 403);
-
-  const adminEdit = await api('PATCH', `/api/users/${memberId}`, {
-    body: { email: 'zs@example.com', role: 'member' },
-    cookie: admin
-  });
-  assert.equal(adminEdit.status, 200);
-
-  // Promote to a second admin so deleting yourself is not blocked by the last-admin rule
-  const promote = await api('PATCH', `/api/users/${memberId}`, { body: { role: 'admin' }, cookie: admin });
-  assert.equal(promote.status, 200);
-  const selfDelete = await api('DELETE', '/api/users/u_admin', { body: {}, cookie: admin });
-  assert.equal(selfDelete.status, 400);
-  assert.equal(selfDelete.json.error, 'cannot remove yourself');
-
-  // The other admin can still be removed while u_admin remains
-  const removed = await api('DELETE', `/api/users/${memberId}`, { body: {}, cookie: admin });
-  assert.equal(removed.status, 200);
-});
-
-test('企业微信组织架构接口：登录与管理员权限校验', async () => {
-  const anon = await api('GET', '/api/wecom/org');
-  assert.equal(anon.status, 401);
-  assert.equal(anon.json.error, 'login required');
-
-  const admin = await loginAs('管理员');
-  const notConfigured = await api('GET', '/api/wecom/org', { cookie: admin });
-  assert.equal(notConfigured.status, 400);
-  assert.equal(notConfigured.json.error, 'wecom not configured');
-
-  const create = await api('POST', '/api/users', { body: { name: '李四', wecomUserId: 'LiSi' }, cookie: admin });
-  assert.equal(create.status, 200);
-  const member = await loginAs('李四');
-  const forbidden = await api('POST', '/api/wecom/ensure-users', { body: { userids: ['LiSi'] }, cookie: member });
-  assert.equal(forbidden.status, 403);
-  assert.equal(forbidden.json.error, 'permission denied');
-});
-
-test('会议 CRUD、状态流转、单场取消、RSVP 与字典学习', async () => {
-  const admin = await loginAs('管理员');
-
-  const bad = await api('POST', '/api/meetings', {
-    body: { title: '', date: '2026-09-01', start: '10:00', end: '11:00' },
-    cookie: admin
-  });
-  assert.equal(bad.status, 400);
-
-  const create = await api('POST', '/api/meetings', {
+  // 1. 普通成员 Alice 发起会议，指定 Bob 为纪要负责人，应到人员为 [Alice, Bob, Carol]
+  const createRes = await api('POST', '/api/meetings', {
+    cookie: alice.cookie,
     body: {
-      title: '周例会', type: '客户会议', country: '北欧', date: '2026-09-07',
-      start: '15:00', end: '16:00', repeat: 'weekly', employeeIds: ['u_admin']
-    },
-    cookie: admin
+      title: '产品周例会',
+      date: '2026-12-07',
+      startTime: '14:00',
+      endTime: '15:30',
+      location: '3楼一号会议室',
+      hostName: '叶总',
+      expectedUserIds: [aliceId, bobId, carolId],
+      recorderIds: [bobId],
+      qrMode: 'dynamic',
+      qrRefreshSeconds: 60,
+      lateGraceMinutes: 10,
+      checkinStatus: 'open'
+    }
   });
-  assert.equal(create.status, 200);
-  const mid = create.json.meeting.id;
-  assert.equal(create.json.meeting.status, 'planned');
+  assert.equal(createRes.status, 200, createRes.text);
+  const meetingId = createRes.json.meeting.id;
+  assert.equal(createRes.json.meeting.canManage, true);
+  assert.equal(createRes.json.meeting.qrSecret, undefined);
 
-  const boot = await api('GET', '/api/bootstrap', { cookie: admin });
-  assert.ok(boot.json.dictionaries.countries.includes('北欧')); // 自动学习
+  // 2. 权限边界校验：普通参会人 Carol 无权打开投屏码、无权改会议、无权传纪要
+  assert.equal((await api('GET', `/api/meetings/${meetingId}/qr`, { cookie: carol.cookie })).status, 403);
+  assert.equal((await api('PUT', `/api/meetings/${meetingId}/minutes`, { cookie: carol.cookie, body: { content: '越权修改' } })).status, 403);
+  assert.equal((await api('POST', `/api/meetings/${meetingId}/checkins/manual`, { cookie: carol.cookie, body: { userId: aliceId, status: 'manual' } })).status, 403);
 
-  const miss = await api('PATCH', '/api/meetings/m_absent/status', { body: { status: 'done' }, cookie: admin });
-  assert.equal(miss.status, 404);
+  // 3. 指定纪要人 Bob 有权拉取二维码 SVG 与动态 token
+  const qrRes = await api('GET', `/api/meetings/${meetingId}/qr`, { cookie: bob.cookie });
+  assert.equal(qrRes.status, 200, qrRes.text);
+  assert.ok(qrRes.json.svg.includes('<svg '));
+  assert.ok(qrRes.json.token.startsWith('d.'));
+  const validToken = qrRes.json.token;
 
-  const cancel = await api('PATCH', `/api/meetings/${mid}/status`, { body: { status: 'cancelled' }, cookie: admin });
-  assert.equal(cancel.status, 200);
-  assert.equal(cancel.json.meeting.status, 'cancelled');
+  // 4. 扫码落地页：未登录仅返回基础抬头，不泄露参会名单
+  const pubInfo = await api('GET', `/api/checkin/${meetingId}/info?t=${encodeURIComponent(validToken)}`);
+  assert.equal(pubInfo.status, 200);
+  assert.equal(pubInfo.json.authenticated, false);
+  assert.equal(pubInfo.json.meeting.title, '产品周例会');
 
-  const invalidStatus = await api('PATCH', `/api/meetings/${mid}/status`, { body: { status: 'nope' }, cookie: admin });
-  assert.equal(invalidStatus.status, 400);
+  // 5. 伪造/缺失 token 签到必须被拦截
+  const badCheckin = await api('POST', `/api/checkin/${meetingId}`, { cookie: carol.cookie, body: { token: 'd.1.deadbeef0000' } });
+  assert.equal(badCheckin.status, 400);
 
-  const restore = await api('PATCH', `/api/meetings/${mid}/status`, { body: { status: 'planned' }, cookie: admin });
-  assert.equal(restore.json.meeting.status, 'planned');
+  // 6. Carol 扫码正常签到 + 幂等重复签到
+  const carolInfo = await api('GET', `/api/checkin/${meetingId}/info?t=${encodeURIComponent(validToken)}`, { cookie: carol.cookie });
+  assert.equal(carolInfo.json.canCheckin, true);
 
-  const skipBad = await api('PATCH', `/api/meetings/${mid}/skip`, { body: { date: 'nope' }, cookie: admin });
-  assert.equal(skipBad.status, 400);
+  const carolSign = await api('POST', `/api/checkin/${meetingId}`, { cookie: carol.cookie, body: { token: validToken } });
+  assert.equal(carolSign.status, 200, carolSign.text);
+  assert.equal(carolSign.json.alreadyCheckedIn, false);
+  assert.equal(carolSign.json.record.name, '王五');
+  assert.equal(carolSign.json.record.method, 'qr');
 
-  const skip = await api('PATCH', `/api/meetings/${mid}/skip`, { body: { date: '2026-09-14' }, cookie: admin });
-  assert.equal(skip.status, 200);
-  assert.deepEqual(skip.json.meeting.skipDates, ['2026-09-14']);
+  const carolDup = await api('POST', `/api/checkin/${meetingId}`, { cookie: carol.cookie, body: { token: validToken } });
+  assert.equal(carolDup.status, 200);
+  assert.equal(carolDup.json.alreadyCheckedIn, true);
+  assert.equal(carolDup.json.stats.presentCount, 1);
 
-  const unskip = await api('PATCH', `/api/meetings/${mid}/skip`, { body: { date: '2026-09-14' }, cookie: admin });
-  assert.deepEqual(unskip.json.meeting.skipDates, []);
+  // 7. Bob 重置二维码后，旧 token 立刻失效，新 token 正常生效
+  const rotateRes = await api('POST', `/api/meetings/${meetingId}/qr/rotate`, { cookie: bob.cookie });
+  assert.equal(rotateRes.status, 200);
+  assert.notEqual(rotateRes.json.token, validToken);
+  const oldTokenTry = await api('POST', `/api/checkin/${meetingId}`, { cookie: alice.cookie, body: { token: validToken } });
+  assert.equal(oldTokenTry.status, 400);
+  const aliceSign = await api('POST', `/api/checkin/${meetingId}`, { cookie: alice.cookie, body: { token: rotateRes.json.token } });
+  assert.equal(aliceSign.status, 200);
+  assert.equal(aliceSign.json.stats.presentCount, 2);
 
-  const single = await api('POST', '/api/meetings', {
-    body: { title: '单次', date: '2026-09-20', start: '09:00', end: '10:00', repeat: null },
-    cookie: admin
+  // 8. 人工补签/请假/外部嘉宾登记与撤销
+  const leaveRes = await api('POST', `/api/meetings/${meetingId}/checkins/manual`, {
+    cookie: alice.cookie,
+    body: { userId: bobId, status: 'leave', note: '外出拜访客户' }
   });
-  const sid = single.json.meeting.id;
-  const skipNonWeekly = await api('PATCH', `/api/meetings/${sid}/skip`, { body: { date: '2026-09-20' }, cookie: admin });
-  assert.equal(skipNonWeekly.status, 400);
-  assert.equal(skipNonWeekly.json.error, 'not weekly');
+  assert.equal(leaveRes.status, 200);
+  assert.equal(leaveRes.json.meeting.stats.leaveCount, 1);
+  assert.equal(leaveRes.json.meeting.stats.absentCount, 0);
 
-  const confirmBad = await api('PATCH', `/api/meetings/${sid}/confirm`, { body: { value: 'maybe' }, cookie: admin });
-  assert.equal(confirmBad.status, 400);
-
-  const confirm = await api('PATCH', `/api/meetings/${sid}/confirm`, { body: { value: 'yes' }, cookie: admin });
-  assert.equal(confirm.json.meeting.confirmations.u_admin, 'yes');
-
-  const updated = await api('PATCH', `/api/meetings/${sid}`, {
-    body: { title: '单次改期', date: '2026-09-21', start: '09:30', end: '10:30' },
-    cookie: admin
+  const guestRes = await api('POST', `/api/meetings/${meetingId}/checkins/manual`, {
+    cookie: bob.cookie,
+    body: { isGuest: true, name: '外部顾问陈先生', department: '咨询公司', status: 'manual', note: '特邀' }
   });
-  assert.equal(updated.status, 200);
-  assert.equal(updated.json.meeting.date, '2026-09-21');
+  assert.equal(guestRes.status, 200);
+  assert.equal(guestRes.json.meeting.stats.guestCount, 1);
 
-  const del = await api('DELETE', `/api/meetings/${sid}`, { body: {}, cookie: admin });
-  assert.equal(del.status, 200);
-});
+  // 9. 截止签到后阻止扫码
+  const closeRes = await api('PATCH', `/api/meetings/${meetingId}/status`, { cookie: alice.cookie, body: { checkinStatus: 'closed' } });
+  assert.equal(closeRes.status, 200);
+  const adminClosedTry = await api('POST', `/api/checkin/${meetingId}`, { cookie: admin.cookie, body: { token: rotateRes.json.token } });
+  assert.equal(adminClosedTry.status, 400);
+  assert.equal(adminClosedTry.json.code, 'checkin_closed');
 
-test('设置校验、修改密码与管理员重置', async () => {
-  const admin = await loginAs('管理员');
-
-  const settings = await api('PATCH', '/api/settings', {
-    body: { reminderMinutes: 25, reminderSound: false, timezone: 'Europe/London' },
-    cookie: admin
+  // 10. 会议纪要：Bob（纪要负责人）粘贴正文 + 上传附件 + 拦截危险扩展名 + 下载与安全预览
+  const minTextRes = await api('PUT', `/api/meetings/${meetingId}/minutes`, {
+    cookie: bob.cookie,
+    body: { content: '1. 本周上线企业微信会议签到台\n2. 会议纪要由行政部会后手动上传归档' }
   });
-  assert.equal(settings.status, 200);
-  assert.equal(settings.json.meta.reminderMinutes, 25);
-  assert.equal(settings.json.meta.reminderSound, false);
-  assert.equal(settings.json.meta.timezone, 'Europe/London');
+  assert.equal(minTextRes.status, 200);
+  assert.equal(minTextRes.json.meeting.stats.minutesUploaded, true);
 
-  const clamp = await api('PATCH', '/api/settings', { body: { reminderMinutes: 999 }, cookie: admin });
-  assert.equal(clamp.json.meta.reminderMinutes, 120);
-
-  const badTz = await api('PATCH', '/api/settings', { body: { timezone: 'Mars/Olympus' }, cookie: admin });
-  assert.equal(badTz.json.meta.timezone, 'Europe/London'); // 非法时区忽略
-
-  const wrongOld = await api('PATCH', '/api/auth/password', {
-    body: { oldPassword: 'nope', newPassword: 'newpass123' },
-    cookie: admin
+  const evilUpload = await api('POST', `/api/meetings/${meetingId}/minutes/files`, {
+    cookie: bob.cookie,
+    headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent('xss.html') },
+    rawBody: Buffer.from('<script>alert(1)</script>')
   });
-  assert.equal(wrongOld.status, 400);
-  assert.equal(wrongOld.json.error, 'old password incorrect');
+  assert.equal(evilUpload.status, 400);
 
-  const short = await api('PATCH', '/api/auth/password', {
-    body: { oldPassword: 'mb@123456', newPassword: '123' },
-    cookie: admin
+  const mdContent = Buffer.from('# 产品周例会纪要\n- 决议通过\n', 'utf8');
+  const uploadRes = await api('POST', `/api/meetings/${meetingId}/minutes/files`, {
+    cookie: bob.cookie,
+    headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent('产品周例会纪要.md') },
+    rawBody: mdContent
   });
-  assert.equal(short.status, 400);
+  assert.equal(uploadRes.status, 200, uploadRes.text);
+  const fileId = uploadRes.json.attachment.id;
+  const storedName = uploadRes.json.attachment.storedName;
 
-  const ok = await api('PATCH', '/api/auth/password', {
-    body: { oldPassword: 'mb@123456', newPassword: 'newpass123' },
-    cookie: admin
-  });
-  assert.equal(ok.status, 200);
+  // 普通成员 Carol 可下载与在线预览纪要附件
+  const dlRes = await api('GET', `/api/meetings/${meetingId}/minutes/files/${fileId}`, { cookie: carol.cookie });
+  assert.equal(dlRes.status, 200);
+  assert.equal(dlRes.text, '# 产品周例会纪要\n- 决议通过\n');
+  assert.ok((dlRes.headers.get('content-disposition') || '').startsWith('attachment;'));
+  assert.equal(dlRes.headers.get('x-content-type-options'), 'nosniff');
 
-  const relogin = await api('POST', '/api/auth/login', { body: { username: '管理员', password: 'newpass123' } });
-  assert.equal(relogin.status, 200);
-  const oldStill = await api('POST', '/api/auth/login', { body: { username: '管理员', password: 'mb@123456' } });
-  assert.equal(oldStill.status, 401);
+  const inlineRes = await api('GET', `/api/meetings/${meetingId}/minutes/files/${fileId}?inline=1`, { cookie: carol.cookie });
+  assert.equal(inlineRes.status, 200);
+  assert.ok((inlineRes.headers.get('content-disposition') || '').startsWith('inline;'));
 
-  const create = await api('POST', '/api/users', { body: { name: '密码员' }, cookie: admin });
-  const pid = create.json.user.id;
-  const reset = await api('PATCH', '/api/auth/password', { body: { userId: pid }, cookie: admin });
-  assert.equal(reset.status, 200);
-  const asMember = await api('POST', '/api/auth/login', { body: { username: '密码员', password: 'mb@123456' } });
-  assert.equal(asMember.status, 200);
+  // 11. 导出签到表 CSV
+  const csvRes = await api('GET', `/api/meetings/${meetingId}/export.csv?lang=zh`, { cookie: alice.cookie });
+  assert.equal(csvRes.status, 200);
+  assert.ok(csvRes.text.includes('产品周例会'));
+  assert.ok(csvRes.text.includes('王五'));
+  assert.ok(csvRes.text.includes('外部顾问陈先生'));
 
-  // 管理员恢复自己为默认密码，避免影响后续测试
-  const restore = await api('PATCH', '/api/auth/password', { body: { userId: 'u_admin' }, cookie: admin });
-  assert.equal(restore.status, 200);
-});
-
-test('导入备份：格式校验与企微 ID 重复检测', async () => {
-  const admin = await loginAs('管理员');
-
-  const badImport = await api('POST', '/api/import', { body: { users: 'x' }, cookie: admin });
-  assert.equal(badImport.status, 400);
-
-  const dupImport = await api('POST', '/api/import', {
-    body: {
-      users: [
-        { id: 'x1', name: 'A', wecomUserId: 'dup' },
-        { id: 'x2', name: 'B', wecomUserId: 'dup' }
-      ],
-      meetings: []
-    },
-    cookie: admin
-  });
-  assert.equal(dupImport.status, 400);
-  assert.equal(dupImport.json.error, 'duplicate wecom user id in backup');
-
-  const okImport = await api('POST', '/api/import', {
-    body: {
-      users: [
-        { id: 'u_admin', name: '管理员', role: 'admin', active: true, passwordHash: null },
-        { id: 'n1', name: '新人' }
-      ],
-      meetings: [
-        { id: 'n2', title: '新会', date: '2026-10-01', start: '10:00', end: '11:00' }
-      ]
-    },
-    cookie: admin
-  });
-  assert.equal(okImport.status, 200);
-
-  const boot = await api('GET', '/api/bootstrap', { cookie: admin });
-  assert.equal(boot.json.users.length, 2);
-  assert.equal(boot.json.meetings.length, 1);
-
-  const wecomAuth = await api('GET', '/api/wecom/auth');
-  assert.equal(wecomAuth.status, 400);
-  assert.equal(wecomAuth.json.error, 'wecom not configured');
+  // 12. 删除会议应连同磁盘附件目录一起清理
+  const uploadedPath = path.join(tempDir, 'data', 'uploads', meetingId, storedName);
+  assert.equal(fs.existsSync(uploadedPath), true);
+  const delRes = await api('DELETE', `/api/meetings/${meetingId}`, { cookie: alice.cookie });
+  assert.equal(delRes.status, 200);
+  assert.equal(fs.existsSync(path.join(tempDir, 'data', 'uploads', meetingId)), false);
 });

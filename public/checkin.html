@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>会议扫码签到 · MeetingSign</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body class="checkin-body">
+  <div class="checkin-shell">
+    <div class="checkin-top">
+      <div class="checkin-brand">
+        <img class="logo-mark" src="favicon.svg" alt="MeetingSign">
+        <span data-i18n="appName">会议签到台</span>
+      </div>
+      <div class="seg lang-seg">
+        <button type="button" class="seg-item" data-setlang="zh">中文</button>
+        <button type="button" class="seg-item" data-setlang="en">EN</button>
+      </div>
+    </div>
+
+    <div id="checkinCard" class="checkin-card">
+      <!-- 顶部会议电子票头 -->
+      <div id="checkinHeader" class="checkin-hero hidden">
+        <span id="ciStatusPill" class="pill pill-open"></span>
+        <h1 id="ciTitle" class="checkin-meeting-title"></h1>
+        <div id="ciMeta" class="checkin-meta"></div>
+      </div>
+
+      <div id="checkinDivider" class="ticket-divider hidden">
+        <div class="ticket-dash"></div>
+      </div>
+
+      <div class="checkin-body-inner">
+        <div id="checkinLoading" class="empty">Loading...</div>
+
+        <!-- 未登录态 -->
+        <div id="checkinLoginBox" class="hidden">
+          <p class="field-hint" style="margin-bottom:12px" data-i18n="checkinLoginPrompt">请先登录以确认您的参会身份</p>
+          <div id="ciWecomWrap" class="hidden" style="margin-bottom:12px">
+            <button type="button" id="ciWecomBtn" class="btn btn-wecom" data-i18n="wecomLogin">企业微信免密登录</button>
+            <div class="login-divider"><span data-i18n="orWecom">或</span></div>
+          </div>
+          <form id="ciLoginForm">
+            <div class="form-row"><input id="ciUser" class="input" autocomplete="username" data-i18n-ph="username" required></div>
+            <div class="form-row"><input id="ciPass" type="password" class="input" autocomplete="current-password" data-i18n-ph="password" required></div>
+            <div id="ciLoginErr" class="login-error hidden"></div>
+            <button type="submit" class="btn btn-primary btn-block" data-i18n="loginBtn">登录</button>
+          </form>
+        </div>
+
+        <!-- 已登录待签到 -->
+        <div id="checkinActionBox" class="hidden">
+          <div class="checkin-user-box">
+            <div class="checkin-user-left">
+              <span id="ciUserAvatar" class="avatar avatar-lg av-0"></span>
+              <div style="min-width:0">
+                <div class="muted" style="font-size:11.5px;font-weight:600" data-i18n="checkinAs">当前签到人</div>
+                <strong id="ciUserName" style="font-size:15.5px"></strong>
+                <span id="ciUserDept" class="muted" style="font-size:12px;display:block"></span>
+              </div>
+            </div>
+            <button type="button" id="ciLogoutBtn" class="btn-link" data-i18n="logout">退出</button>
+          </div>
+          <button type="button" id="ciSubmitBtn" class="btn btn-primary btn-lg btn-block" data-i18n="checkinBtn">立即确认签到</button>
+        </div>
+
+        <!-- 签到成功 / 已签到 / 异常回执 -->
+        <div id="checkinResultBox" class="checkin-result hidden">
+          <div id="ciResultIcon" class="checkin-icon ok"></div>
+          <h2 id="ciResultTitle" style="font-size:20px;font-weight:800;margin-bottom:6px"></h2>
+          <p id="ciResultDesc" class="muted" style="font-size:13.5px;line-height:1.6"></p>
+          <div id="ciReceipt" class="checkin-receipt hidden"></div>
+          <div id="ciResultActions" class="checkin-actions"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toasts" class="toasts"></div>
+
+  <script src="i18n.js"></script>
+  <script src="checkin.js"></script>
+</body>
+</html>

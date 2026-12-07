@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# MeetingBoard 启动脚本（macOS / Linux）
+# MeetingSign 启动脚本（macOS / Linux）
 cd "$(dirname "$0")" || exit 1
 export PORT="${PORT:-3000}"
 
@@ -9,6 +9,6 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "正在启动会议排班台 Starting MeetingBoard..."
+echo "正在启动企业微信会议签到台 Starting MeetingSign..."
 echo "浏览器打开 http://localhost:${PORT}"
 node server.js

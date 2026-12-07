@@ -53,12 +53,12 @@ async function main() {
   try {
     await check(alerts.healthCheckUrl || DEFAULT_HEALTH_URL);
     if (state.ok === false) {
-      await robot.sendText(`【MeetingBoard 已恢复】\n时间: ${now}\n健康检查已恢复正常。`);
+      await robot.sendText(`【MeetingSign 已恢复】\n时间: ${now}\n健康检查已恢复正常。`);
     }
     writeState({ ok: true, checkedAt: now });
   } catch (error) {
     if (state.ok !== false) {
-      await robot.sendText(`【MeetingBoard 不可用告警】\n时间: ${now}\n健康检查失败: ${robot.errorSummary(error)}`);
+      await robot.sendText(`【MeetingSign 不可用告警】\n时间: ${now}\n健康检查失败: ${robot.errorSummary(error)}`);
     }
     writeState({ ok: false, checkedAt: now, error: robot.errorSummary(error) });
     process.exitCode = 1;

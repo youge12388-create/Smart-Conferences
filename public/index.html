@@ -3,394 +3,441 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>会议排班台 · MeetingBoard</title>
+<title>会议签到台 · MeetingSign</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 
-<!-- 登录遮罩 -->
-<div id="loginOverlay" class="overlay hidden">
-  <div class="login-card">
-    <div class="login-brand">
-      <svg class="logo-mark" viewBox="0 0 48 48" aria-hidden="true"><rect x="6" y="8" width="36" height="32" rx="6" fill="none" stroke="currentColor" stroke-width="3.2"/><path d="M6 18h36" stroke="currentColor" stroke-width="3.2"/><path d="M16 4v8M32 4v8" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/><circle cx="16" cy="25" r="2.6" fill="currentColor"/><circle cx="24" cy="25" r="2.6" fill="currentColor"/><circle cx="32" cy="25" r="2.6" fill="currentColor"/></svg>
-      <div>
-        <h1 data-i18n="appName">会议排班台</h1>
-        <p class="login-sub" data-i18n="appSub">Meeting Schedule</p>
+<!-- 双栏精致登录页 -->
+<div id="loginOverlay" class="login-overlay hidden">
+  <div class="login-shell">
+    <div class="login-visual">
+      <div class="login-hero-brand">
+        <img class="logo-mark" src="favicon.svg" alt="MeetingSign">
+        <div>
+          <h1 data-i18n="appName">会议签到台</h1>
+          <span>MeetingSign · WeCom</span>
+        </div>
       </div>
+      <div class="login-hero-copy">
+        <h2 data-i18n="loginHeroTitle">企业微信扫码即签，会后纪要一站归档</h2>
+        <p data-i18n="loginHeroDesc">专为日常例会与项目评审打造的轻量签到工作台，大屏实时上墙、防代签动态码与多格式纪要沉淀。</p>
+      </div>
+      <ul class="login-feature-list">
+        <li>
+          <span class="login-feature-badge"><svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 17h3v3M20 14v3h-3"/></svg></span>
+          <span data-i18n="loginFeat1">会议室大屏动态防代签码，SSE 毫秒级上墙</span>
+        </li>
+        <li>
+          <span class="login-feature-badge"><svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg></span>
+          <span data-i18n="loginFeat2">企微扫一扫免密直达，自动判定准时与迟到</span>
+        </li>
+        <li>
+          <span class="login-feature-badge"><svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg></span>
+          <span data-i18n="loginFeat3">纪要正文粘贴与多附件上传，一键推送参会人</span>
+        </li>
+      </ul>
     </div>
-    <h2 class="login-title" data-i18n="login_title">账号密码登录</h2>
-    <p class="login-hint" data-i18n="login_sub">用户名是企业微信名字</p>
-    <form id="loginForm">
-      <div class="form-row">
-        <input id="loginUsername" class="input" autocomplete="username" placeholder="" data-i18n-ph="username" required>
+
+    <div class="login-panel">
+      <div class="login-panel-top">
+        <span class="pill pill-open">MeetingSign</span>
+        <div class="seg lang-seg">
+          <button type="button" class="seg-item" data-setlang="zh">中文</button>
+          <button type="button" class="seg-item" data-setlang="en">EN</button>
+        </div>
       </div>
-      <div class="form-row">
-        <input id="loginPassword" type="password" class="input" autocomplete="current-password" placeholder="" data-i18n-ph="password" required>
+      <h2 class="login-title" data-i18n="loginTitle">欢迎回来</h2>
+      <p class="login-hint" data-i18n="loginSub">可使用成员姓名、英文名或企业微信 ID 登录</p>
+      <form id="loginForm">
+        <div class="form-row">
+          <label class="field grow">
+            <span data-i18n="username">姓名 / 英文名 / 企微 ID</span>
+            <input id="loginUsername" class="input" autocomplete="username" data-i18n-ph="username" required>
+          </label>
+        </div>
+        <div class="form-row">
+          <label class="field grow">
+            <span data-i18n="password">密码</span>
+            <input id="loginPassword" type="password" class="input" autocomplete="current-password" data-i18n-ph="password" required>
+          </label>
+        </div>
+        <div id="loginError" class="login-error hidden"></div>
+        <button type="submit" class="btn btn-primary btn-block" data-i18n="loginBtn">登录</button>
+      </form>
+      <div id="wecomLoginWrap" class="hidden">
+        <div class="login-divider"><span data-i18n="orWecom">或使用企业微信登录</span></div>
+        <button type="button" id="wecomLoginBtn" class="btn btn-wecom">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+          <span data-i18n="wecomLogin">企业微信免密登录</span>
+        </button>
+        <button type="button" id="wecomQrBtn" class="btn btn-ghost btn-block">
+          <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 17h3v3M20 14v3h-3"/></svg>
+          <span data-i18n="wecomQrLogin">企业微信 PC 扫码登录</span>
+        </button>
       </div>
-      <div id="loginError" class="login-error hidden"></div>
-      <button type="submit" class="btn btn-primary btn-block" data-i18n="loginBtn">登录</button>
-    </form>
-    <div id="loginDivider" class="login-divider hidden"><span data-i18n="orChoose">或使用企业微信登录</span></div>
-    <button id="wecomLoginBtn" class="btn btn-wecom">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3c-4.4 0-8 2.9-8 6.5 0 2 .9 3.7 2.4 4.9l-.7 2.5 2.7-1.4c.6.2 1.1.3 1.7.4M12 21c4.4 0 8-2.9 8-6.5 0-2-.9-3.7-2.4-4.9l.7-2.5-2.7 1.4c-.6-.2-1.1-.3-1.7-.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      <span data-i18n="wecomLogin">企业微信登录</span>
-    </button>
-    <button id="wecomQrBtn" class="btn btn-ghost btn-block">
-      <span data-i18n="wecomQrLogin">企业微信扫码登录</span>
-    </button>
-    <div class="seg lang-seg login-lang-seg" id="loginLangSeg">
-      <button type="button" class="seg-item" data-setlang="zh">中文</button>
-      <button type="button" class="seg-item" data-setlang="en">English</button>
     </div>
   </div>
 </div>
 
 <!-- 移动端侧边栏遮罩 -->
-<div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
+<div id="sidebarBackdrop" class="sidebar-backdrop"></div>
 
-<!-- 主布局 -->
+<!-- 主工作台布局 -->
 <div id="app" class="app hidden">
-
-  <!-- 侧边栏 -->
-  <aside class="sidebar">
+  <aside id="sidebar" class="sidebar">
     <div class="sidebar-brand">
-      <svg class="logo-mark" viewBox="0 0 48 48" aria-hidden="true"><rect x="6" y="8" width="36" height="32" rx="6" fill="none" stroke="currentColor" stroke-width="3.2"/><path d="M6 18h36" stroke="currentColor" stroke-width="3.2"/><path d="M16 4v8M32 4v8" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/><circle cx="16" cy="25" r="2.6" fill="currentColor"/><circle cx="24" cy="25" r="2.6" fill="currentColor"/><circle cx="32" cy="25" r="2.6" fill="currentColor"/></svg>
+      <img class="logo-mark" src="favicon.svg" alt="MeetingSign">
       <div class="brand-text">
-        <span class="brand-name" data-i18n="appName">会议排班台</span>
-        <span class="brand-sub">MeetingBoard</span>
+        <span class="brand-name" data-i18n="appName">会议签到台</span>
+        <span class="brand-sub">MeetingSign</span>
       </div>
     </div>
+
     <nav class="nav" id="nav">
-      <button class="nav-item active" data-tab="calendar">
-        <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 10h18M8 3v4M16 3v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-        <span data-i18n="nav_calendar">排班日历</span>
+      <button class="nav-item active" data-tab="meetings">
+        <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5l2.5 2.5L21 15"/></svg>
+        <span data-i18n="nav_meetings">会议签到</span>
       </button>
-      <button class="nav-item" data-tab="list">
-        <svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="4" cy="6" r="1.4" fill="currentColor"/><circle cx="4" cy="12" r="1.4" fill="currentColor"/><circle cx="4" cy="18" r="1.4" fill="currentColor"/></svg>
-        <span data-i18n="nav_list">会议列表</span>
+      <button class="nav-item" data-tab="mine">
+        <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M5 20c.8-3.6 3.5-5.5 7-5.5s6.2 1.9 7 5.5"/></svg>
+        <span data-i18n="nav_mine">我的记录</span>
       </button>
       <button class="nav-item" data-tab="stats">
-        <svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-        <span data-i18n="nav_stats">数据指标</span>
+        <svg class="ico" viewBox="0 0 24 24"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
+        <span data-i18n="nav_stats">统计报表</span>
       </button>
       <button class="nav-item hidden" id="navMembers" data-tab="members">
-        <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.5 19c.6-3 2.8-4.6 5.5-4.6s4.9 1.6 5.5 4.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="17" cy="9" r="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M16.5 14.6c2.2.3 3.6 1.7 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <svg class="ico" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         <span data-i18n="nav_members">成员管理</span>
       </button>
       <button class="nav-item hidden" id="navAudit" data-tab="audit">
-        <svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h4"/></svg>
         <span data-i18n="nav_audit">操作记录</span>
       </button>
     </nav>
+
     <div class="sidebar-foot">
-      <div class="conn" id="connBadge"><span class="dot"></span><span data-i18n="connected">已连接</span></div>
-      <div class="seg lang-seg side-lang-seg" id="sideLangSeg">
-        <button type="button" class="seg-item" data-setlang="zh">中文</button>
-        <button type="button" class="seg-item" data-setlang="en">English</button>
+      <div class="conn" id="connBadge">
+        <div class="conn-left"><span class="dot"></span><span id="connText" data-i18n="connected">实时已连接</span></div>
+        <div class="seg lang-seg">
+          <button type="button" class="seg-item" data-setlang="zh">中</button>
+          <button type="button" class="seg-item" data-setlang="en">EN</button>
+        </div>
       </div>
-      <button id="backupBtn" class="btn-link backup-link" data-i18n="backup">数据备份</button>
-      <div class="me" id="meBox">
-        <span class="me-name" id="meName">-</span>
-        <div class="me-actions">
-          <button id="profileBtn" class="btn-link" data-i18n="profile">个人资料</button>
-          <button id="logoutBtn" class="btn-link" data-i18n="logout">退出</button>
+      <div class="foot-links hidden" id="adminFootLinks">
+        <button type="button" id="settingsBtn" class="btn-link" data-i18n="settings">系统设置</button>
+        <button type="button" id="backupBtn" class="btn-link" data-i18n="backup">数据备份</button>
+      </div>
+      <div class="me">
+        <span id="meAvatar" class="avatar av-0">管</span>
+        <div class="me-info">
+          <span class="me-name" id="meName">-</span>
+          <div class="me-actions">
+            <button type="button" id="profileBtn" class="btn-link" data-i18n="profile">个人资料</button>
+            <button type="button" id="logoutBtn" class="btn-link" data-i18n="logout">退出</button>
+          </div>
         </div>
       </div>
     </div>
   </aside>
 
-  <!-- 主内容 -->
   <main class="main">
-    <!-- 顶部 -->
     <header class="topbar">
       <div class="topbar-left">
-        <button id="menuBtn" class="icon-btn menu-btn" aria-label="menu">
-          <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <button type="button" id="menuBtn" class="icon-btn menu-btn" aria-label="menu">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
         </button>
-        <h2 id="pageTitle">排班日历</h2>
-        <div id="monthNav" class="month-nav hidden">
-          <button id="prevMonthBtn" class="icon-btn" aria-label="prev">‹</button>
-          <span id="monthLabel" class="month-label">2026年8月</span>
-          <button id="nextMonthBtn" class="icon-btn" aria-label="next">›</button>
-          <button id="todayBtn" class="btn btn-ghost btn-sm" data-i18n="today">今天</button>
-        </div>
+        <h2 id="pageTitle" data-i18n="nav_meetings">会议签到</h2>
       </div>
       <div class="topbar-right">
-        <span id="tzBadge" class="tz-badge" title=""></span>
-        <div class="seg lang-seg" id="topLangSeg">
-          <button type="button" class="seg-item" data-setlang="zh">中文</button>
-          <button type="button" class="seg-item" data-setlang="en">English</button>
-        </div>
-        <button id="bellBtn" class="icon-btn bell" aria-label="reminders">
-          <svg viewBox="0 0 24 24"><path d="M6 9.5a6 6 0 0 1 12 0c0 5 2 6 2 6H4s2-1 2-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M10.5 19a1.8 1.8 0 0 0 3 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-          <span id="bellCount" class="badge hidden">0</span>
-        </button>
-        <button id="addMeetingBtn" class="btn btn-primary">
-          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
-          <span data-i18n="addMeeting">添加会议</span>
+        <button type="button" id="newMeetingBtn" class="btn btn-primary">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+          <span data-i18n="newMeeting">发起会议</span>
         </button>
       </div>
     </header>
 
-    <!-- 日历页 -->
-    <section id="tab-calendar" class="tab active">
-      <div class="calendar-wrap card">
-        <div id="weekdays" class="weekdays"></div>
-        <div id="calendarGrid" class="calendar-grid"></div>
-      </div>
-    </section>
-
-    <!-- 列表页 -->
-    <section id="tab-list" class="tab">
+    <!-- 会议签到主视图 -->
+    <section id="tab-meetings" class="tab active">
+      <div id="kpiGrid" class="kpi-grid"></div>
       <div class="card">
-        <div class="filter-bar" id="filterBar">
-          <select id="fCountry" class="select"></select>
-          <select id="fType" class="select"></select>
-          <select id="fEmployee" class="select"></select>
-          <input id="fFrom" type="date" class="input" aria-label="from">
-          <span class="filter-sep">—</span>
-          <input id="fTo" type="date" class="input" aria-label="to">
-          <select id="fStatus" class="select"></select>
-          <input id="fSearch" type="search" class="input grow" placeholder="" data-i18n-ph="searchPlaceholder">
-          <button id="fReset" class="btn btn-ghost btn-sm" data-i18n="reset">重置</button>
-          <button id="exportCsvBtn" class="btn btn-ghost btn-sm" data-i18n="exportCsv">导出 CSV</button>
+        <div class="toolbar-row">
+          <div class="seg" id="statusFilterSeg">
+            <button type="button" class="seg-item active" data-fstatus="" data-i18n="all">全部</button>
+            <button type="button" class="seg-item" data-fstatus="open" data-i18n="st_open">签到中</button>
+            <button type="button" class="seg-item" data-fstatus="pending" data-i18n="st_pending">未开启</button>
+            <button type="button" class="seg-item" data-fstatus="closed" data-i18n="st_closed">已截止</button>
+          </div>
+          <div class="toolbar-filters">
+            <div class="input-icon-wrap">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+              <input id="fSearch" type="search" class="input" data-i18n-ph="searchMeetingPh">
+            </div>
+            <select id="fMinutes" class="select"></select>
+            <div class="date-range-group">
+              <input id="fFrom" type="date" aria-label="from">
+              <span class="muted">–</span>
+              <input id="fTo" type="date" aria-label="to">
+            </div>
+            <button type="button" id="fReset" class="btn btn-ghost btn-sm" data-i18n="reset">重置</button>
+          </div>
         </div>
+        <div id="meetingList" class="meeting-list"></div>
+        <div id="meetingEmpty" class="empty hidden"></div>
+      </div>
+    </section>
+
+    <!-- 我的记录 -->
+    <section id="tab-mine" class="tab">
+      <div id="mineKpiGrid" class="kpi-grid"></div>
+      <div class="card">
         <div class="table-wrap">
-          <table class="table" id="meetingTable">
-            <thead><tr>
-              <th data-i18n="date">日期</th><th data-i18n="meetingTitle">会议标题</th>
-              <th data-i18n="meetingType">会议类型</th><th data-i18n="country">国家/市场</th>
-              <th data-i18n="employees">参会员工</th><th data-i18n="channel">会议渠道</th><th></th>
-            </tr></thead>
-            <tbody id="meetingTbody"></tbody>
+          <table class="table">
+            <thead>
+              <tr>
+                <th data-i18n="colMeeting">会议</th>
+                <th data-i18n="colDate">日期时间</th>
+                <th data-i18n="colStatus">状态</th>
+                <th data-i18n="colTime">签到时间</th>
+                <th data-i18n="colMinutes">纪要</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="mineTbody"></tbody>
           </table>
-          <div id="listEmpty" class="empty hidden"></div>
+          <div id="mineEmpty" class="empty hidden"></div>
         </div>
       </div>
     </section>
 
-    <!-- 数据指标页 -->
+    <!-- 统计报表 -->
     <section id="tab-stats" class="tab">
       <div class="card">
-        <div class="stats-toolbar">
+        <div class="toolbar-row">
           <div class="seg" id="statsScope">
-            <button class="seg-item active" data-scope="all" data-i18n="statRangeAll">全部时间</button>
-            <button class="seg-item" data-scope="month" data-i18n="statRangeMonth">本月</button>
-            <button class="seg-item" data-scope="3m" data-i18n="statRange3m">近3月</button>
-            <button class="seg-item" data-scope="year" data-i18n="statRangeYear">今年</button>
+            <button type="button" class="seg-item active" data-scope="all" data-i18n="rangeAll">全部时间</button>
+            <button type="button" class="seg-item" data-scope="month" data-i18n="rangeMonth">本月</button>
+            <button type="button" class="seg-item" data-scope="3m" data-i18n="range3m">近 3 月</button>
+            <button type="button" class="seg-item" data-scope="year" data-i18n="rangeYear">今年</button>
           </div>
-          <div class="seg" id="statsView">
-            <button class="seg-item active" data-view="team" data-i18n="statsTeam">团队汇总</button>
-            <button class="seg-item" data-view="mine" data-i18n="statsMine">我的会议</button>
-          </div>
-          <button id="exportStatsBtn" class="btn btn-ghost btn-sm" data-i18n="exportCsv">导出 CSV</button>
+          <button type="button" id="exportStatsBtn" class="btn btn-ghost btn-sm">
+            <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
+            <span data-i18n="exportReportCsv">导出统计报表 CSV</span>
+          </button>
         </div>
-        <p class="stats-hint" data-i18n="statsHint"></p>
-
-        <div id="statsTeamView">
-          <div id="statCards" class="stat-cards"></div>
-          <div class="stats-grid">
-            <div class="stat-panel">
-              <h3 data-i18n="statByCountry">按市场统计</h3>
-              <div id="countryBars" class="bars"></div>
-            </div>
-            <div class="stat-panel">
-              <h3 data-i18n="statByType">按类型统计</h3>
-              <div id="typeBars" class="bars"></div>
-            </div>
-            <div class="stat-panel wide">
-              <div class="panel-head">
-                <h3 data-i18n="statTrend">近12周趋势</h3>
-                <div class="seg seg-sm" id="trendMetricTeam">
-                  <button class="seg-item active" data-metric="count" data-i18n="rankMeetings">场次</button>
-                  <button class="seg-item" data-metric="minutes" data-i18n="statDurationShort">时长</button>
-                </div>
-              </div>
-              <div id="trendChart" class="trend"></div>
-            </div>
-            <div class="stat-panel wide">
-              <div class="panel-head">
-                <h3 data-i18n="statByEmployee">按员工统计</h3>
-                <div class="panel-head-actions">
-                  <div class="seg seg-sm" id="empSort">
-                    <button class="seg-item active" data-sort="count" data-i18n="rankMeetings">场次</button>
-                    <button class="seg-item" data-sort="minutes" data-i18n="rankHours">小时</button>
-                  </div>
-                  <button id="empCollapseBtn" class="icon-btn btn-sm closed" type="button" title="">
-                    <span class="chev">▾</span>
-                  </button>
-                </div>
-              </div>
-              <div id="employeeBars" class="bars collapsible collapsed"></div>
-            </div>
-          </div>
+        <div id="statsKpiGrid" class="kpi-grid" style="margin-bottom:22px"></div>
+        <h3 style="font-size:15px;font-weight:700;margin-bottom:10px" data-i18n="tableMeetingStats">各场会议出勤与纪要归档明细</h3>
+        <div class="table-wrap" style="margin-bottom:24px">
+          <table class="table">
+            <thead>
+              <tr>
+                <th data-i18n="colMeeting">会议</th>
+                <th data-i18n="colDate">日期时间</th>
+                <th data-i18n="colAttendance">出勤情况</th>
+                <th data-i18n="colLateCount">迟到</th>
+                <th data-i18n="colMinutes">纪要</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="statsMeetingTbody"></tbody>
+          </table>
         </div>
-
-        <div id="statsMineView" class="hidden">
-          <div id="mineSummary" class="mine-summary"></div>
-          <div class="stats-grid">
-            <div class="stat-panel">
-              <h3 data-i18n="statByCountry">按市场统计</h3>
-              <div id="mineCountryBars" class="bars"></div>
-            </div>
-            <div class="stat-panel">
-              <h3 data-i18n="statByType">按类型统计</h3>
-              <div id="mineTypeBars" class="bars"></div>
-            </div>
-            <div class="stat-panel wide">
-              <div class="panel-head">
-                <h3 data-i18n="statTrend">近12周趋势</h3>
-                <div class="seg seg-sm" id="trendMetricMine">
-                  <button class="seg-item active" data-metric="count" data-i18n="rankMeetings">场次</button>
-                  <button class="seg-item" data-metric="minutes" data-i18n="statDurationShort">时长</button>
-                </div>
-              </div>
-              <div id="mineTrendChart" class="trend"></div>
-            </div>
-          </div>
+        <h3 style="font-size:15px;font-weight:700;margin-bottom:10px" data-i18n="tableMemberStats">成员签到统计排行</h3>
+        <div class="table-wrap">
+          <table class="table">
+            <thead>
+              <tr>
+                <th data-i18n="colPerson">姓名</th>
+                <th data-i18n="colDept">部门 / 单位</th>
+                <th data-i18n="colJoined">参会次数</th>
+                <th data-i18n="colOntime">准时</th>
+                <th data-i18n="colLateCount">迟到</th>
+                <th data-i18n="colAbsentCount">未到</th>
+              </tr>
+            </thead>
+            <tbody id="statsMemberTbody"></tbody>
+          </table>
         </div>
       </div>
     </section>
 
-    <!-- 成员管理页 -->
+    <!-- 成员管理（仅管理员） -->
     <section id="tab-members" class="tab">
       <div class="card">
-        <div class="filter-bar">
-          <h3 data-i18n="members">成员</h3>
-          <div class="grow"></div>
-          <button id="addMemberBtn" class="btn btn-primary btn-sm" data-i18n="addMember">添加成员</button>
+        <div class="toolbar-row">
+          <h3 style="font-size:16px;font-weight:700" data-i18n="membersTitle">团队成员</h3>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" id="importWecomMemberBtn" class="btn btn-ghost btn-sm hidden" data-i18n="importFromWecom">从企微组织架构导入</button>
+            <button type="button" id="addMemberBtn" class="btn btn-primary btn-sm">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+              <span data-i18n="addMember">添加成员</span>
+            </button>
+          </div>
         </div>
-        <p id="wecomMemberStatus" class="wecom-member-status" role="status"></p>
         <div class="table-wrap">
-          <table id="memberTable" class="table">
-            <thead><tr>
-              <th data-i18n="name">姓名</th><th data-i18n="englishName">英文名</th>
-              <th data-i18n="role">角色</th><th data-i18n="meetingCount">场次</th>
-              <th data-i18n="wecom">企业微信</th><th data-i18n="email">邮箱</th>
-              <th data-i18n="active">启用</th><th></th>
-            </tr></thead>
+          <table class="table">
+            <thead>
+              <tr>
+                <th data-i18n="mName">姓名</th>
+                <th data-i18n="mNameEn">英文名</th>
+                <th data-i18n="mDept">部门</th>
+                <th data-i18n="mRole">角色</th>
+                <th>WeCom</th>
+                <th data-i18n="mActive">启用</th>
+                <th></th>
+              </tr>
+            </thead>
             <tbody id="memberTbody"></tbody>
           </table>
         </div>
       </div>
     </section>
+
+    <!-- 操作记录（仅管理员） -->
     <section id="tab-audit" class="tab">
       <div class="card">
-        <div class="filter-bar"><h3 data-i18n="auditTitle">操作记录</h3></div>
+        <div class="toolbar-row"><h3 style="font-size:16px;font-weight:700" data-i18n="auditTitle">操作审计记录</h3></div>
         <div class="table-wrap">
-          <table class="table"><thead><tr><th data-i18n="auditTime">时间</th><th data-i18n="auditOperator">操作人</th><th data-i18n="auditAction">操作</th><th data-i18n="auditTarget">对象</th><th data-i18n="auditDetails">详情</th></tr></thead><tbody id="auditTbody"></tbody></table>
+          <table class="table">
+            <thead>
+              <tr>
+                <th data-i18n="auditTime">时间</th>
+                <th data-i18n="auditActor">操作人</th>
+                <th data-i18n="auditAction">动作</th>
+                <th data-i18n="auditTarget">对象</th>
+                <th data-i18n="auditDetails">详情</th>
+              </tr>
+            </thead>
+            <tbody id="auditTbody"></tbody>
+          </table>
           <div id="auditEmpty" class="empty hidden" data-i18n="auditEmpty">暂无操作记录</div>
         </div>
       </div>
     </section>
-
   </main>
 
   <!-- 移动端底部导航 -->
   <nav id="mobileNav" class="mobile-nav">
-    <button class="mnav-item active" data-tab="calendar">
-      <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 10h18M8 3v4M16 3v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-      <span data-i18n="nav_calendar">排班日历</span>
+    <button type="button" class="mnav-item active" data-tab="meetings">
+      <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5l2.5 2.5L21 15"/></svg>
+      <span data-i18n="nav_meetings">会议签到</span>
     </button>
-    <button class="mnav-item" data-tab="list">
-      <svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="4" cy="6" r="1.4" fill="currentColor"/><circle cx="4" cy="12" r="1.4" fill="currentColor"/><circle cx="4" cy="18" r="1.4" fill="currentColor"/></svg>
-      <span data-i18n="nav_list">会议列表</span>
+    <button type="button" class="mnav-item" data-tab="mine">
+      <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M5 20c.8-3.6 3.5-5.5 7-5.5s6.2 1.9 7 5.5"/></svg>
+      <span data-i18n="nav_mine">我的记录</span>
     </button>
-    <button class="mnav-item" data-tab="stats">
-      <svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-      <span data-i18n="nav_stats">数据指标</span>
+    <button type="button" class="mnav-item" data-tab="stats">
+      <svg class="ico" viewBox="0 0 24 24"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
+      <span data-i18n="nav_stats">统计报表</span>
     </button>
-    <button class="mnav-item" data-tab="members">
-      <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.5 19c.6-3 2.8-4.6 5.5-4.6s4.9 1.6 5.5 4.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="17" cy="9" r="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M16.5 14.6c2.2.3 3.6 1.7 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    <button type="button" class="mnav-item hidden" id="mnavMembers" data-tab="members">
+      <svg class="ico" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
       <span data-i18n="nav_members">成员管理</span>
-    </button>
-    <button class="mnav-item hidden" data-tab="audit">
-      <svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-      <span data-i18n="nav_audit">操作记录</span>
     </button>
   </nav>
 </div>
 
-<!-- 会议编辑弹窗 -->
+<!-- 发起/编辑会议弹窗 -->
 <div id="meetingModal" class="overlay hidden">
   <div class="modal">
     <div class="modal-head">
-      <h3 id="meetingModalTitle">新建会议</h3>
-      <button class="icon-btn" data-close="meetingModal">✕</button>
+      <h3 id="meetingModalTitle">发起会议签到</h3>
+      <button type="button" class="icon-btn" data-close="meetingModal"><svg class="ico" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
     </div>
     <form id="meetingForm">
       <input type="hidden" id="mId">
       <div class="form-row">
         <label class="field grow">
-          <span data-i18n="meetingTitle">会议标题</span>
-          <input id="mTitle" class="input" required maxlength="120" data-i18n-ph="meetingTitlePlaceholder">
+          <span data-i18n="fTitle">会议标题</span>
+          <input id="mTitle" class="input" required maxlength="120" data-i18n-ph="fTitlePh">
         </label>
       </div>
       <div class="form-row">
         <label class="field">
-          <span data-i18n="country">国家/市场</span>
-          <select id="mCountry" class="input"></select>
-        </label>
-        <label class="field">
-          <span data-i18n="meetingType">会议类型</span>
-          <input id="mType" class="input" list="typeList" data-i18n-ph="meetingTypePlaceholder">
-        </label>
-        <label class="field">
-          <span data-i18n="channel">会议渠道</span>
-          <input id="mChannel" class="input" maxlength="60" data-i18n-ph="channelPlaceholder">
-        </label>
-        <label class="field">
-          <span data-i18n="meetingLink">会议链接</span>
-          <input id="mMeetingUrl" type="url" inputmode="url" class="input" maxlength="2048" placeholder="https://...">
-        </label>
-      </div>
-      <div class="form-row">
-        <label class="field">
-          <span data-i18n="date">日期</span>
+          <span data-i18n="fDate">会议日期</span>
           <input id="mDate" type="date" class="input" required>
         </label>
         <label class="field">
-          <span data-i18n="startTime">开始时间</span>
+          <span data-i18n="fStart">开始时间</span>
           <input id="mStart" type="time" class="input" required>
         </label>
         <label class="field">
-          <span data-i18n="endTime">结束时间</span>
+          <span data-i18n="fEnd">结束时间</span>
           <input id="mEnd" type="time" class="input" required>
         </label>
-        <label class="field checkbox-field">
-          <input id="mRepeat" type="checkbox">
-          <span data-i18n="repeatWeekly">每周重复</span>
+      </div>
+      <div class="form-row">
+        <label class="field">
+          <span data-i18n="fLocation">会议室 / 地点</span>
+          <input id="mLocation" class="input" maxlength="100" data-i18n-ph="fLocationPh">
+        </label>
+        <label class="field">
+          <span data-i18n="fHost">主持人</span>
+          <input id="mHost" class="input" maxlength="60" data-i18n-ph="fHostPh">
+        </label>
+        <label class="field">
+          <span data-i18n="fInitialStatus">签到状态</span>
+          <select id="mStatus" class="select">
+            <option value="open" data-i18n="st_open">签到中</option>
+            <option value="pending" data-i18n="st_pending">未开启</option>
+            <option value="closed" data-i18n="st_closed">已截止</option>
+          </select>
         </label>
       </div>
-      <p id="mTzHint" class="tz-hint"></p>
+      <div class="form-row">
+        <label class="field">
+          <span data-i18n="fQrMode">签到二维码模式</span>
+          <select id="mQrMode" class="select">
+            <option value="dynamic" data-i18n="qrModeDynamic">动态防代签码</option>
+            <option value="static" data-i18n="qrModeStatic">固定二维码</option>
+          </select>
+        </label>
+        <label class="field" id="mQrRefreshField">
+          <span data-i18n="fQrRefresh">动态码刷新周期（秒）</span>
+          <input id="mQrRefresh" type="number" class="input" min="30" max="300" step="10" value="60">
+        </label>
+        <label class="field">
+          <span data-i18n="fLateGrace">迟到宽限时间（分钟）</span>
+          <input id="mLateGrace" type="number" class="input" min="0" max="180" step="5" value="10">
+        </label>
+      </div>
       <div class="form-row">
         <div class="field grow">
           <div class="field-head">
-            <span data-i18n="employees">参会员工</span>
-            <div class="emp-actions">
-              <button id="wecomOrgBtn" type="button" class="btn-link hidden" data-i18n="wecomOrgPick">从企业微信组织架构选择</button>
-              <button id="selNoneEmps" type="button" class="btn-link" data-i18n="selectNone">清空</button>
+            <span data-i18n="fExpected">应到人员（留空则开放全员扫码）</span>
+            <div>
+              <button type="button" id="pickExpectedWecomBtn" class="btn-link hidden" data-i18n="pickWecomOrg">从企业微信组织架构选人</button>
+              <button type="button" id="selAllExpected" class="btn-link" data-i18n="selectAll">全选</button>
+              <button type="button" id="selNoneExpected" class="btn-link" data-i18n="selectNone">清空</button>
             </div>
           </div>
-          <div id="mEmployees" class="chip-group"></div>
-          <div class="recent-participants">
-            <button type="button" id="recentParticipantsToggle" class="btn-link recent-toggle"></button>
-            <div id="recentParticipantsBox" class="recent-box hidden">
-              <div id="recentParticipantsChips" class="chip-group"></div>
-            </div>
+          <div id="mExpectedChips" class="chip-group"></div>
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="checkbox-row">
+          <input id="mAllowWalkIn" type="checkbox" checked>
+          <span data-i18n="fAllowWalkIn">允许名单外企业员工扫码签到（记为“临时参会”）</span>
+        </label>
+      </div>
+      <div class="form-row">
+        <div class="field grow">
+          <div class="field-head">
+            <span data-i18n="fRecorders">指定纪要负责人（可共同管理本场签到与上传纪要）</span>
+            <button type="button" id="selNoneRecorders" class="btn-link" data-i18n="selectNone">清空</button>
           </div>
+          <div id="mRecorderChips" class="chip-group"></div>
         </div>
       </div>
       <div class="form-row">
         <label class="field grow">
-          <span data-i18n="note">备注</span>
-          <textarea id="mNote" class="input" rows="2" maxlength="300"></textarea>
+          <span data-i18n="fAgenda">议程 / 说明（可选）</span>
+          <textarea id="mAgenda" class="input" rows="2" maxlength="2000" data-i18n-ph="fAgendaPh"></textarea>
         </label>
       </div>
-      <div id="conflictBox" class="conflict hidden"></div>
       <div class="modal-foot">
-        <button type="button" id="mDelete" class="btn btn-danger hidden" data-i18n="delete">删除</button>
         <div class="grow"></div>
         <button type="button" class="btn btn-ghost" data-close="meetingModal" data-i18n="cancel">取消</button>
         <button type="submit" class="btn btn-primary" data-i18n="save">保存</button>
@@ -399,19 +446,168 @@
   </div>
 </div>
 
-<!-- 企业微信组织架构选择弹窗 -->
+<!-- 会议详情与签到/纪要工作台 -->
+<div id="detailModal" class="overlay hidden">
+  <div class="modal modal-lg">
+    <div class="modal-head">
+      <h3 data-i18n="detailTitle">会议签到与纪要</h3>
+      <button type="button" class="icon-btn" data-close="detailModal"><svg class="ico" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+    </div>
+    <div id="detailSummary" class="detail-summary"></div>
+    <div class="detail-tabs">
+      <div class="seg" id="detailTabSeg">
+        <button type="button" class="seg-item active" data-dtab="checkins" data-i18n="tabCheckins">签到名单</button>
+        <button type="button" class="seg-item" data-dtab="minutes" data-i18n="tabMinutes">会议纪要</button>
+      </div>
+      <div id="detailTabExtraActions" style="display:flex;gap:8px;flex-wrap:wrap"></div>
+    </div>
+
+    <!-- 签到名单视图 -->
+    <div id="detailCheckinsPane">
+      <div id="detailMiniStats" class="mini-stats"></div>
+      <div id="detailAbsentBox" class="absent-box hidden"></div>
+      <div id="detailRecordFilter" class="sub-filter-bar"></div>
+      <div class="table-wrap">
+        <table class="table">
+          <thead>
+            <tr>
+              <th data-i18n="colPerson">姓名</th>
+              <th data-i18n="colDept">部门 / 单位</th>
+              <th data-i18n="colType">类型</th>
+              <th data-i18n="colStatus">状态</th>
+              <th data-i18n="colMethod">方式</th>
+              <th data-i18n="colTime">签到时间</th>
+              <th data-i18n="colNote">备注 / 登记人</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="detailCheckinTbody"></tbody>
+        </table>
+        <div id="detailCheckinEmpty" class="empty hidden"></div>
+      </div>
+    </div>
+
+    <!-- 会议纪要视图 -->
+    <div id="detailMinutesPane" class="hidden">
+      <div class="minutes-banner">
+        <span style="display:inline-flex;align-items:center;gap:7px">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h4"/></svg>
+          <span data-i18n="minutesBanner">会议纪要由相关人员手动上传或粘贴归档（本系统不录音、不转写）。</span>
+        </span>
+        <span id="minutesUpdatedMeta" style="font-size:12px;font-weight:500"></span>
+      </div>
+      <div class="minutes-section">
+        <div class="minutes-section-head">
+          <h4>
+            <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+            <span data-i18n="minutesTextTitle">纪要正文</span>
+          </h4>
+          <button type="button" id="minutesEditToggleBtn" class="btn btn-ghost btn-sm hidden" data-i18n="minutesEditBtn">编辑正文</button>
+        </div>
+        <div id="minutesReadonly" class="minutes-readonly"></div>
+        <div id="minutesEditorWrap" class="hidden">
+          <textarea id="minutesTextarea" class="input" rows="8" data-i18n-ph="minutesPlaceholder"></textarea>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px">
+            <button type="button" id="minutesCancelEditBtn" class="btn btn-ghost btn-sm" data-i18n="cancel">取消</button>
+            <button type="button" id="minutesSaveTextBtn" class="btn btn-primary btn-sm" data-i18n="minutesSaveBtn">保存纪要正文</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="minutes-section">
+        <div class="minutes-section-head">
+          <h4>
+            <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+            <span data-i18n="minutesFilesTitle">纪要附件</span>
+          </h4>
+        </div>
+        <div id="minutesDropzone" class="dropzone hidden">
+          <input id="minutesFileInput" type="file" multiple class="hidden">
+          <svg class="ico ico-lg" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>
+          <div id="minutesDropText" data-i18n="minutesDropHint">点击选择文件，或将纪要文件拖拽到此处上传</div>
+        </div>
+        <div id="minutesFileList" class="file-list"></div>
+        <div id="minutesFileEmpty" class="empty hidden" data-i18n="minutesNoFiles"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 人工补签 / 外部嘉宾登记弹窗 -->
+<div id="manualModal" class="overlay hidden">
+  <div class="modal modal-sm">
+    <div class="modal-head">
+      <h3 data-i18n="manualTitle">人工补签 / 外部人员登记</h3>
+      <button type="button" class="icon-btn" data-close="manualModal"><svg class="ico" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+    </div>
+    <div class="seg" id="manualKindSeg" style="margin-bottom:14px;width:100%">
+      <button type="button" class="seg-item active grow" data-mkind="member" data-i18n="manualTabMember">企业内部成员</button>
+      <button type="button" class="seg-item grow" data-mkind="guest" data-i18n="manualTabGuest">外部嘉宾 / 访客</button>
+    </div>
+    <form id="manualForm">
+      <div id="manualMemberWrap" class="form-row">
+        <label class="field grow">
+          <span data-i18n="selectMember">选择成员</span>
+          <select id="manUserId" class="select"></select>
+        </label>
+      </div>
+      <div id="manualGuestWrap" class="hidden">
+        <div class="form-row">
+          <label class="field grow">
+            <span data-i18n="guestName">嘉宾姓名</span>
+            <input id="manGuestName" class="input" maxlength="60" data-i18n-ph="guestNamePh">
+          </label>
+        </div>
+        <div class="form-row">
+          <label class="field grow">
+            <span data-i18n="guestOrg">单位 / 部门（可选）</span>
+            <input id="manGuestDept" class="input" maxlength="80" data-i18n-ph="guestOrgPh">
+          </label>
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="field grow">
+          <span data-i18n="recordStatus">登记状态</span>
+          <select id="manStatus" class="select">
+            <option value="manual" data-i18n="rec_manual">补签</option>
+            <option value="ontime" data-i18n="rec_ontime">准时</option>
+            <option value="late" data-i18n="rec_late">迟到</option>
+            <option value="leave" data-i18n="rec_leave">请假</option>
+          </select>
+        </label>
+      </div>
+      <div class="form-row">
+        <label class="field grow">
+          <span data-i18n="recordNote">备注（可选）</span>
+          <input id="manNote" class="input" maxlength="200" data-i18n-ph="recordNotePh">
+        </label>
+      </div>
+      <div class="modal-foot">
+        <div class="grow"></div>
+        <button type="button" class="btn btn-ghost" data-close="manualModal" data-i18n="cancel">取消</button>
+        <button type="submit" class="btn btn-primary" data-i18n="submitManual">确认登记</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 企业微信组织架构选人弹窗 -->
 <div id="wecomOrgModal" class="overlay hidden">
   <div class="modal">
     <div class="modal-head">
-      <h3 data-i18n="wecomOrgTitle">选择企业微信通知对象</h3>
-      <button class="icon-btn" data-close="wecomOrgModal">✕</button>
+      <h3 data-i18n="wecomOrgTitle">从企业微信组织架构选择成员</h3>
+      <button type="button" class="icon-btn" data-close="wecomOrgModal"><svg class="ico" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
     </div>
-    <p id="wecomOrgHint" class="tz-hint"></p>
+    <p class="field-hint" style="margin-bottom:10px" data-i18n="wecomOrgHint"></p>
+    <div class="form-row">
+      <input id="wecomOrgSearch" type="search" class="input" data-i18n-ph="wecomOrgSearchPh">
+    </div>
     <div id="wecomOrgTree" class="org-tree"></div>
     <div class="modal-foot">
+      <span id="wecomOrgCount" class="field-hint"></span>
       <div class="grow"></div>
       <button type="button" class="btn btn-ghost" data-close="wecomOrgModal" data-i18n="cancel">取消</button>
-      <button type="button" id="wecomOrgConfirm" class="btn btn-primary" data-i18n="wecomOrgConfirm">加入会议</button>
+      <button type="button" id="wecomOrgConfirmBtn" class="btn btn-primary" data-i18n="wecomOrgConfirm">确定加入</button>
     </div>
   </div>
 </div>
@@ -421,53 +617,42 @@
   <div class="modal modal-sm">
     <div class="modal-head">
       <h3 id="memberModalTitle">添加成员</h3>
-      <button class="icon-btn" data-close="memberModal">✕</button>
+      <button type="button" class="icon-btn" data-close="memberModal"><svg class="ico" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
     </div>
     <form id="memberForm">
       <input type="hidden" id="muId">
       <div class="form-row">
         <label class="field">
-          <span data-i18n="memberName">姓名</span>
-          <input id="muName" class="input" required maxlength="40">
+          <span data-i18n="mName">姓名</span>
+          <input id="muName" class="input" required maxlength="60">
         </label>
         <label class="field">
-          <span data-i18n="memberNameEn">英文名（可选）</span>
+          <span data-i18n="mNameEn">英文名（可选）</span>
           <input id="muNameEn" class="input" maxlength="60">
         </label>
       </div>
       <div class="form-row">
         <label class="field">
-          <span data-i18n="wecomUserId">企业微信ID（可选）</span>
-          <input id="muWecom" class="input" maxlength="64" placeholder="如：ZhangWei">
-          <span class="field-hint" data-i18n="wecomUserIdHint"></span>
+          <span data-i18n="mDept">部门（可选）</span>
+          <input id="muDept" class="input" maxlength="80">
         </label>
         <label class="field">
-          <span data-i18n="emailOpt">邮箱（可选）</span>
-          <input id="muEmail" type="email" class="input" maxlength="120" placeholder="name@company.com">
+          <span data-i18n="mWecomId">企业微信 ID（可选）</span>
+          <input id="muWecom" class="input" maxlength="64">
         </label>
       </div>
+      <p class="field-hint" style="margin:-6px 0 12px" data-i18n="mWecomHint"></p>
       <div class="form-row">
         <label class="field">
-          <span data-i18n="role">角色</span>
+          <span data-i18n="mRole">角色</span>
           <select id="muRole" class="select">
             <option value="member" data-i18n="roleMember">普通成员</option>
             <option value="admin" data-i18n="roleAdmin">管理员</option>
           </select>
         </label>
-        <label class="field checkbox-field" style="align-self:flex-end">
+        <label class="checkbox-row" style="align-self:flex-end;padding-bottom:9px">
           <input id="muActive" type="checkbox" checked>
-          <span data-i18n="active">启用</span>
-        </label>
-      </div>
-      <div class="form-row">
-        <label class="field grow">
-          <span data-i18n="offDays">不可用日期</span>
-          <div id="muOffChips" class="chip-group"></div>
-          <div class="off-add-row">
-            <input id="muOffDate" type="date" class="input">
-            <button type="button" id="muOffAdd" class="btn btn-ghost btn-sm" data-i18n="offAdd">添加</button>
-          </div>
-          <span class="field-hint" data-i18n="offDaysHint"></span>
+          <span data-i18n="mActive">启用</span>
         </label>
       </div>
       <div class="modal-foot">
@@ -479,50 +664,30 @@
   </div>
 </div>
 
-<!-- 企业微信通讯录同步弹窗 -->
-<!-- 会议详情弹窗 -->
-<div id="detailModal" class="overlay hidden">
-  <div class="modal modal-sm">
-    <div class="modal-head">
-      <h3 data-i18n="meetingDetail">会议详情</h3>
-      <button class="icon-btn" data-close="detailModal">✕</button>
-    </div>
-    <div id="detailBody" class="detail-body"></div>
-    <div id="detailActions" class="detail-actions"></div>
-    <div id="detailRsvp" class="rsvp hidden"></div>
-    <div class="modal-foot">
-      <div class="grow"></div>
-      <button class="btn btn-ghost" data-close="detailModal" data-i18n="close">关闭</button>
-      <button id="detailEditBtn" class="btn btn-primary" data-i18n="edit">编辑</button>
-    </div>
-  </div>
-</div>
-
 <!-- 个人资料弹窗 -->
 <div id="profileModal" class="overlay hidden">
   <div class="modal modal-sm">
     <div class="modal-head">
-      <h3 data-i18n="profileTitle">个人资料</h3>
-      <button class="icon-btn" data-close="profileModal">✕</button>
+      <h3 data-i18n="profile">个人资料</h3>
+      <button type="button" class="icon-btn" data-close="profileModal"><svg class="ico" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
     </div>
     <form id="profileForm">
       <div class="form-row">
         <label class="field">
-          <span data-i18n="memberNameEn">英文名（可选）</span>
+          <span data-i18n="mNameEn">英文名（可选）</span>
           <input id="pfNameEn" class="input" maxlength="60">
         </label>
         <label class="field">
-          <span data-i18n="emailOpt">邮箱（可选）</span>
-          <input id="pfEmail" type="email" class="input" maxlength="120" placeholder="name@company.com">
+          <span data-i18n="mDept">部门（可选）</span>
+          <input id="pfDept" class="input" maxlength="80">
         </label>
       </div>
-      <p class="profile-hint" data-i18n="profileHint">邮箱用于接收会议提醒邮件；企业微信ID由管理员配置</p>
-      <p id="wecomBindStatus" class="profile-hint"></p>
-    <div class="profile-pwd-row">
-      <button type="button" id="wecomBindBtn" class="btn btn-ghost btn-sm hidden" data-i18n="wecomBindCurrent">绑定当前企业微信</button>
-      <button type="button" id="pwdBtn" class="btn btn-ghost btn-sm" data-i18n="changePwd">修改密码</button>
-    </div>
-    <div class="modal-foot">
+      <p id="wecomBindStatus" class="field-hint" style="margin-bottom:12px"></p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" id="wecomBindBtn" class="btn btn-ghost btn-sm hidden" data-i18n="wecomBindCurrent">绑定当前企业微信</button>
+        <button type="button" id="openPwdBtn" class="btn btn-ghost btn-sm" data-i18n="changePwd">修改密码</button>
+      </div>
+      <div class="modal-foot">
         <div class="grow"></div>
         <button type="button" class="btn btn-ghost" data-close="profileModal" data-i18n="cancel">取消</button>
         <button type="submit" class="btn btn-primary" data-i18n="save">保存</button>
@@ -536,25 +701,25 @@
   <div class="modal modal-sm">
     <div class="modal-head">
       <h3 data-i18n="changePwd">修改密码</h3>
-      <button class="icon-btn" data-close="pwdModal">✕</button>
+      <button type="button" class="icon-btn" data-close="pwdModal"><svg class="ico" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
     </div>
     <form id="pwdForm">
       <div class="form-row">
         <label class="field grow">
           <span data-i18n="oldPwd">当前密码</span>
-          <input id="pwOld" type="password" class="input" autocomplete="current-password">
+          <input id="pwOld" type="password" class="input" required>
         </label>
       </div>
       <div class="form-row">
         <label class="field grow">
           <span data-i18n="newPwd">新密码（至少 6 位）</span>
-          <input id="pwNew" type="password" class="input" autocomplete="new-password">
+          <input id="pwNew" type="password" class="input" required minlength="6">
         </label>
       </div>
       <div class="form-row">
         <label class="field grow">
           <span data-i18n="confirmPwd">确认新密码</span>
-          <input id="pwConfirm" type="password" class="input" autocomplete="new-password">
+          <input id="pwConfirm" type="password" class="input" required minlength="6">
         </label>
       </div>
       <div class="modal-foot">
@@ -566,62 +731,58 @@
   </div>
 </div>
 
-<!-- 提醒面板 -->
-<div id="bellPanel" class="popover hidden">
-  <div class="popover-head">
-    <h4 data-i18n="bellTitle">提醒</h4>
-    <button class="icon-btn btn-sm" id="remindSettingsBtn" title="settings">
-      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-    </button>
-  </div>
-  <div id="bellList" class="popover-list"></div>
-</div>
-
-<!-- 提醒设置弹窗 -->
+<!-- 系统默认规则设置弹窗 -->
 <div id="settingsModal" class="overlay hidden">
   <div class="modal modal-sm">
     <div class="modal-head">
-      <h3 data-i18n="reminderSettings">提醒设置</h3>
-      <button class="icon-btn" data-close="settingsModal">✕</button>
+      <h3 data-i18n="settingsTitle">默认签到规则设置</h3>
+      <button type="button" class="icon-btn" data-close="settingsModal"><svg class="ico" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
     </div>
-    <div class="form-row">
-      <label class="field">
-        <span data-i18n="remindBefore">提前提醒（分钟）</span>
-        <input id="setMinutes" type="number" class="input" min="0" max="120" step="5">
-      </label>
-      <label class="field checkbox-field" style="align-self:flex-end">
-        <input id="setSound" type="checkbox">
-        <span data-i18n="remindSound">声音提醒</span>
-      </label>
-    </div>
-    <div class="form-row">
-      <label class="field grow">
-        <span data-i18n="teamTimezone">团队时区</span>
-        <select id="setTZ" class="select"></select>
-        <span class="field-hint" data-i18n="timezoneHint"></span>
-      </label>
-    </div>
-    <div class="modal-foot">
-      <div class="grow"></div>
-      <button class="btn btn-ghost" data-close="settingsModal" data-i18n="cancel">取消</button>
-      <button id="setSaveBtn" class="btn btn-primary" data-i18n="save">保存</button>
-    </div>
+    <form id="settingsForm">
+      <div class="form-row">
+        <label class="field grow">
+          <span data-i18n="defaultQrMode">新建会议默认二维码模式</span>
+          <select id="setQrMode" class="select">
+            <option value="dynamic" data-i18n="qrModeDynamic">动态防代签码</option>
+            <option value="static" data-i18n="qrModeStatic">固定二维码</option>
+          </select>
+        </label>
+      </div>
+      <div class="form-row">
+        <label class="field">
+          <span data-i18n="defaultQrRefresh">动态码默认刷新秒数</span>
+          <input id="setQrRefresh" type="number" class="input" min="30" max="300" step="10">
+        </label>
+        <label class="field">
+          <span data-i18n="defaultLateGrace">默认迟到宽限分钟数</span>
+          <input id="setLateGrace" type="number" class="input" min="0" max="180" step="5">
+        </label>
+      </div>
+      <div class="modal-foot">
+        <div class="grow"></div>
+        <button type="button" class="btn btn-ghost" data-close="settingsModal" data-i18n="cancel">取消</button>
+        <button type="submit" class="btn btn-primary" data-i18n="save">保存</button>
+      </div>
+    </form>
   </div>
 </div>
 
-<!-- 备份操作 -->
+<!-- 备份菜单 -->
 <div id="backupPanel" class="popover hidden">
-  <button id="backupExportBtn" class="popover-item" data-i18n="exportData">导出备份</button>
-  <button id="backupImportBtn" class="popover-item" data-i18n="importData">导入备份</button>
+  <button type="button" id="backupExportBtn" class="popover-item">
+    <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
+    <span data-i18n="exportBackup">导出全量备份 (JSON)</span>
+  </button>
+  <button type="button" id="backupImportBtn" class="popover-item">
+    <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>
+    <span data-i18n="importBackup">导入恢复备份 (JSON)</span>
+  </button>
 </div>
+<input id="backupFileInput" type="file" accept=".json,application/json" class="hidden">
 
-<!-- 通知 / 提示 -->
 <div id="toasts" class="toasts"></div>
 
-<datalist id="typeList"></datalist>
-
 <script src="i18n.js"></script>
-<script src="dates.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

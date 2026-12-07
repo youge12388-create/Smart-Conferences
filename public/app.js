@@ -1,2052 +1,1572 @@
 /* ============================================================
-   MeetingBoard 会议排班台 - 前端逻辑（零依赖原生 JS）
-   功能：登录 / 日历排班 / 会议列表 / 数据指标 / 成员管理
-        提醒（SSE+通知+声音）/ 导出 CSV / 备份恢复 / 中英双语
-   v2 新增：会议状态流转、周例会单场取消、RSVP 出席确认、
-        变更通知、团队时区本地换算、成员不可用日期、删除可撤销
+   MeetingSign 企业微信会议签到台 - 主管理台前端脚本（零依赖）
    ============================================================ */
-'use strict';
+(function () {
+  'use strict';
 
-/* ---------------- 全局状态 ---------------- */
-const S = {
-  lang: localStorage.getItem('mb_lang') || (navigator.language && navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en'),
-  me: null,                    // 当前登录用户 {id,name,...}
-  users: [],
-  meetings: [],
-  dicts: { countries: [], types: [] },
-  meta: { reminderMinutes: 10, reminderSound: true, timezone: 'Asia/Shanghai' },
-  wecom: { enabled: false },
-  mail: { enabled: false },
-  auditLogs: [],
-  unreadReminders: 0,          // 未读提醒数（铃铛红点，打开面板即清空）
-  tab: 'calendar',
-  viewDate: new Date(),        // 日历当前月份
-  listFilters: { country: '', type: '', employee: '', status: '', from: '', to: '', search: '' },
-  statsScope: 'all',
-  statsView: 'team',
-  statsTrendMetric: 'count',    // 趋势图指标：count | minutes
-  statsEmpSort: 'count',        // 员工排行排序：count | minutes
-  reminders: [],               // 已收到的提醒（铃铛列表）
-  editingId: null,
-  detailId: null,
-  detailOcc: null,             // 详情打开的场次日期（周例会单场）
-  soundPref: localStorage.getItem('mb_sound') !== '0',
-  _selEmps: [],
-  _offDays: []
-};
+  const { t, getLang, setLang, applyI18n } = window.I18N;
 
-const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const ICONS = {
+    calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+    pin: '<path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>',
+    mic: '<path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4M8 23h8"/>',
+    shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/>',
+    qr: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 17h3v3M20 14v3h-3"/>',
+    file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h4"/>',
+    user: '<circle cx="12" cy="8" r="3.6"/><path d="M5 20c.8-3.6 3.5-5.5 7-5.5s6.2 1.9 7 5.5"/>',
+    users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+    edit: '<path d="M12 20h9M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>',
+    clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+    pulse: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+    checkCircle: '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="M22 4L12 14.01l-3-3"/>',
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
+    bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
+    send: '<line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>',
+    trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/>',
+    userPlus: '<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/>',
+    inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>'
+  };
 
-/* ---------------- i18n ---------------- */
-function t(key) { return (I18N[S.lang] && I18N[S.lang][key]) || I18N.zh[key] || key; }
+  function icon(name, cls = 'ico ico-sm') {
+    return `<svg class="${cls}" viewBox="0 0 24 24">${ICONS[name] || ''}</svg>`;
+  }
 
-function dataLabel(kind, value) {
-  const labels = (I18N[S.lang] && I18N[S.lang].dataLabels && I18N[S.lang].dataLabels[kind]) || {};
-  return Object.prototype.hasOwnProperty.call(labels, value) ? labels[value] : value;
-}
+  function avatarColorIndex(name) {
+    const s = String(name || '?').trim();
+    let hash = 0;
+    for (let i = 0; i < s.length; i += 1) hash = (hash * 31 + s.charCodeAt(i)) >>> 0;
+    return hash % 6;
+  }
 
-function dataValue(kind, label) {
-  const labels = (I18N[S.lang] && I18N[S.lang].dataLabels && I18N[S.lang].dataLabels[kind]) || {};
-  const hit = Object.entries(labels).find(([, display]) => display === label);
-  return hit ? hit[0] : label;
-}
+  function avatarHtml(name, sizeCls = '') {
+    const s = String(name || '?').trim();
+    const ch = (s[0] || '?').toUpperCase();
+    return `<span class="avatar av-${avatarColorIndex(s)} ${sizeCls}">${esc(ch)}</span>`;
+  }
 
-function displayDataLabel(value) {
-  const marketLabel = dataLabel('market', value);
-  return marketLabel !== value ? marketLabel : dataLabel('type', value);
-}
+  function fileBadgeInfo(name) {
+    const ext = (String(name || '').split('.').pop() || '').toLowerCase();
+    if (ext === 'pdf') return { cls: 'fb-pdf', label: 'PDF' };
+    if (ext === 'doc' || ext === 'docx') return { cls: 'fb-doc', label: 'DOC' };
+    if (ext === 'xls' || ext === 'xlsx' || ext === 'csv') return { cls: 'fb-xls', label: ext === 'csv' ? 'CSV' : 'XLS' };
+    if (ext === 'ppt' || ext === 'pptx') return { cls: 'fb-ppt', label: 'PPT' };
+    if (ext === 'md' || ext === 'txt') return { cls: 'fb-md', label: ext.toUpperCase() };
+    if (['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(ext)) return { cls: 'fb-img', label: 'IMG' };
+    return { cls: 'fb-zip', label: (ext || 'FILE').slice(0, 4).toUpperCase() };
+  }
 
-function applyLang() {
-  document.documentElement.lang = S.lang === 'zh' ? 'zh-CN' : 'en';
-  document.title = t('appName') + ' · MeetingBoard';
-  document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset.i18n); });
-  document.querySelectorAll('[data-i18n-ph]').forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
-  document.querySelectorAll('[data-setlang]').forEach((el) => {
-    el.classList.toggle('active', el.dataset.setlang === S.lang);
-  });
-  renderAll();
-  switchTab(S.tab);
-}
+  const state = {
+    authenticated: false,
+    me: '',
+    user: null,
+    users: [],
+    meetings: [],
+    meta: { defaultQrMode: 'dynamic', defaultQrRefreshSeconds: 60, defaultLateGraceMinutes: 10 },
+    auditLogs: [],
+    wecomEnabled: false,
+    activeTab: 'meetings',
+    statusFilter: '',
+    statsScope: 'all',
+    formExpectedIds: new Set(),
+    formRecorderIds: new Set(),
+    detailMeetingId: '',
+    detailTab: 'checkins',
+    detailRecordFilter: 'all',
+    minutesEditing: false,
+    manualKind: 'member',
+    orgTarget: 'expected',
+    orgData: null,
+    orgSelected: new Set(),
+    sse: null,
+    deepLinkHandled: false
+  };
 
-function setLang(lang) {
-  S.lang = lang === 'en' ? 'en' : 'zh';
-  localStorage.setItem('mb_lang', S.lang);
-  applyLang();
-}
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+  }
 
-/* ---------------- 日期与本地时间 ---------------- */
-const D = window.MBDates || { isoDate: (d) => d.toISOString().slice(0, 10), parseISO: (s) => new Date(s + 'T00:00:00') };
-const WDAYS_ZH = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-const WDAYS_EN = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-const MONTHS_ZH = ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月'];
-const MONTHS_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function toast(msg, isErr) {
+    const el = document.createElement('div');
+    el.className = 'toast' + (isErr ? ' error' : '');
+    el.textContent = msg;
+    $('toasts').appendChild(el);
+    setTimeout(() => el.remove(), 3200);
+  }
 
-const isoDate = D.isoDate;
-const parseISO = D.parseISO;
+  async function api(method, url, body) {
+    const opts = { method, headers: {} };
+    if (body !== undefined) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    const res = await fetch(url, opts);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
 
-function fmtDate(iso) {
-  const d = parseISO(iso);
-  if (S.lang === 'zh') return `${d.getMonth() + 1}月${d.getDate()}日 ${WDAYS_ZH[(d.getDay() + 6) % 7]}`;
-  return `${WDAYS_EN[(d.getDay() + 6) % 7]} ${MONTHS_EN[d.getMonth()]} ${d.getDate()}`;
-}
-function fmtMonth(d) {
-  return S.lang === 'zh' ? `${d.getFullYear()}年${d.getMonth() + 1}月` : `${MONTHS_EN[d.getMonth()]} ${d.getFullYear()}`;
-}
-function monthLabelShort(d) {
-  return S.lang === 'zh' ? `${d.getMonth() + 1}月` : MONTHS_EN[d.getMonth()];
-}
+  function todayStr() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }
 
-/* ---------------- 时区换算 ---------------- */
-function teamTZ() { return S.meta.timezone || 'Asia/Shanghai'; }
-function tzLabel(tz) {
-  try {
-    const f = new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'shortOffset' });
-    return f.formatToParts(new Date()).find((p) => p.type === 'timeZoneName').value;
-  } catch (e) {
+  function formatDateTime(ms) {
+    if (!ms) return '-';
+    const d = new Date(ms);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
+  function formatTimeSec(ms) {
+    if (!ms) return '-';
+    const d = new Date(ms);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  }
+
+  function formatFileSize(bytes) {
+    if (!bytes) return '0 B';
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+  }
+
+  function canPreviewExt(name) {
+    const ext = (String(name || '').split('.').pop() || '').toLowerCase();
+    return ['pdf', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'txt', 'md'].includes(ext);
+  }
+
+  function userName(id) {
+    const u = state.users.find((x) => x.id === id);
+    if (!u) return id || '-';
+    return getLang() === 'en' && u.nameEn ? `${u.nameEn} (${u.name})` : u.name;
+  }
+
+  function shortUserName(u) {
+    if (!u) return '-';
+    return getLang() === 'en' && u.nameEn ? u.nameEn : u.name;
+  }
+
+  function statusPill(st) {
+    const cls = st === 'open' ? 'pill-open' : (st === 'pending' ? 'pill-pending' : 'pill-closed');
+    return `<span class="pill ${cls}">${esc(t('st_' + st))}</span>`;
+  }
+
+  function recordStatusPill(st) {
+    const map = { ontime: 'pill-ok', late: 'pill-late', manual: 'pill-manual', leave: 'pill-leave', absent: 'pill-absent' };
+    return `<span class="pill ${map[st] || 'pill-muted'}">${esc(t('rec_' + st))}</span>`;
+  }
+
+  function kpiCardHtml(label, value, { valueCls = '', iconName = 'calendar', iconCls = '' } = {}) {
+    return `
+      <div class="kpi-card">
+        <div>
+          <div class="kpi-label">${esc(label)}</div>
+          <div class="kpi-value ${valueCls}">${esc(value)}</div>
+        </div>
+        <span class="kpi-icon ${iconCls}">${icon(iconName, 'ico')}</span>
+      </div>
+    `;
+  }
+
+  function emptyStateHtml(text) {
+    return `<span class="empty-icon">${icon('inbox', 'ico ico-lg')}</span><div>${esc(text)}</div>`;
+  }
+
+  function openModal(id) { $(id).classList.remove('hidden'); }
+  function closeModal(id) { $(id).classList.add('hidden'); }
+
+  /* ------------------------------ 初始化与实时同步 ------------------------------ */
+
+  function updateMeBadge() {
+    if (!state.user) return;
+    const display = shortUserName(state.user);
+    $('meName').textContent = display;
+    const av = $('meAvatar');
+    av.className = `avatar av-${avatarColorIndex(state.user.name)}`;
+    av.textContent = (String(state.user.name || '?').trim()[0] || '?').toUpperCase();
+  }
+
+  async function bootstrap() {
     try {
-      const f = new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'short' });
-      return f.formatToParts(new Date()).find((p) => p.type === 'timeZoneName').value;
-    } catch (e2) { return tz; }
-  }
-}
-function zonedParts(d, tz) {
-  const fmt = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
-  });
-  const p = fmt.formatToParts(d);
-  const get = (ty) => Number(p.find((x) => x.type === ty).value);
-  return { y: get('year'), mo: get('month'), d: get('day'), h: get('hour'), mi: get('minute') };
-}
-// 团队时区的"墙上时间" → 本地时区时间（迭代收敛）
-function teamToLocal(dateISO, hm) {
-  const [y, mo, d] = String(dateISO || '').split('-').map(Number);
-  const [h, mi] = String(hm || '00:00').split(':').map(Number);
-  if (!y || !mo || !d) return { date: dateISO, hm: hm || '00:00' };
-  let ts = Date.UTC(y, mo - 1, d, h, mi);
-  for (let i = 0; i < 5; i++) {
-    const p = zonedParts(new Date(ts), teamTZ());
-    const want = Date.UTC(y, mo - 1, d, h, mi);
-    const got = Date.UTC(p.y, p.mo - 1, p.d, p.h, p.mi);
-    const err = want - got;
-    if (err === 0) break;
-    ts += err;
-  }
-  const l = new Date(ts);
-  return { date: isoDate(l), hm: String(l.getHours()).padStart(2, '0') + ':' + String(l.getMinutes()).padStart(2, '0') };
-}
-function tzDiffers() {
-  try { return Intl.DateTimeFormat().resolvedOptions().timeZone !== teamTZ(); } catch (e) { return false; }
-}
-function localHM(dateISO, hm) { return teamToLocal(dateISO, hm).hm; }
-function fmtTimeRange(m, occ) {
-  const d = occ || m.date;
-  if (!tzDiffers()) return `${m.start}-${m.end}`;
-  return `${localHM(d, m.start)}-${localHM(d, m.end)}`;
-}
-function fmtTimeRangeFull(m, occ) {
-  const d = occ || m.date;
-  const base = `${m.start}-${m.end} ${tzLabel(teamTZ())}`;
-  if (!tzDiffers()) return base;
-  return `${localHM(d, m.start)}-${localHM(d, m.end)} · ${t('teamTime')} ${base}`;
-}
-function updateTzBadge() {
-  const el = $('tzBadge');
-  if (!el) return;
-  el.textContent = tzLabel(teamTZ());
-  el.title = t('teamTimezone') + ': ' + teamTZ();
-}
-function updateTzHint() {
-  const el = $('mTzHint');
-  if (!el) return;
-  const date = $('mDate').value;
-  const start = $('mStart').value;
-  const end = $('mEnd').value;
-  if (!date || !start) { el.textContent = t('teamTime') + ': ' + tzLabel(teamTZ()); return; }
-  if (!tzDiffers()) { el.textContent = t('teamTime') + ': ' + tzLabel(teamTZ()); return; }
-  el.textContent = `${t('teamTime')} ${tzLabel(teamTZ())}: ${start}-${end} → ${t('localTime')}: ${localHM(date, start)}-${localHM(date, end)}`;
-}
+      const data = await api('GET', '/api/bootstrap');
+      state.wecomEnabled = !!(data.wecom && data.wecom.enabled);
+      if (data.meta) state.meta = data.meta;
 
-/* ---------------- 市场配色 ---------------- */
-const COUNTRY_COLORS = {
-  '南亚': '#1F7A68', 'South Asia': '#1F7A68',
-  '印度': '#1F7A68', '尼泊尔': '#1F7A68', '不丹': '#1F7A68', '斯里兰卡': '#1F7A68', '马尔代夫': '#1F7A68', '孟加拉国': '#C05A4A',
-  '中亚': '#5B5EA6', 'CIS': '#5B5EA6',
-  '哈萨克斯坦': '#5B5EA6', '吉尔吉斯斯坦': '#5B5EA6', '塔吉克斯坦': '#5B5EA6', '乌兹别克斯坦': '#5B5EA6', '土库曼斯坦': '#5B5EA6',
-  '尼日利亚': '#3A8F4F', 'Nigeria': '#3A8F4F',
-  '巴基斯坦': '#B4651A', 'Pakistan': '#B4651A',
-  '孟加拉': '#C05A4A', 'Bangladesh': '#C05A4A',
-  '东南亚': '#7A5EA6', 'Southeast Asia': '#7A5EA6',
-  '越南': '#7A5EA6', '老挝': '#7A5EA6', '柬埔寨': '#7A5EA6', '泰国': '#7A5EA6', '缅甸': '#7A5EA6', '马来西亚': '#7A5EA6', '新加坡': '#7A5EA6', '印度尼西亚': '#7A5EA6', '文莱': '#7A5EA6', '菲律宾': '#7A5EA6', '东帝汶': '#7A5EA6',
-  '中东': '#2E7DA6', 'Middle East': '#2E7DA6',
-  '其他': '#8A8A86', 'Other': '#8A8A86'
-};
-// 国家市场分组（下拉按区域归类，移动端原生选择器同样生效）
-const COUNTRY_GROUPS = [
-  { region: '南亚', countries: ['印度', '巴基斯坦', '孟加拉国', '尼泊尔', '不丹', '斯里兰卡', '马尔代夫'] },
-  { region: '中亚', countries: ['哈萨克斯坦', '吉尔吉斯斯坦', '塔吉克斯坦', '乌兹别克斯坦', '土库曼斯坦'] },
-  { region: '东南亚', countries: ['越南', '老挝', '柬埔寨', '泰国', '缅甸', '马来西亚', '新加坡', '印度尼西亚', '文莱', '菲律宾', '东帝汶'] }
-];
+      if (!data.authenticated) {
+        state.authenticated = false;
+        $('app').classList.add('hidden');
+        $('loginOverlay').classList.remove('hidden');
+        $('wecomLoginWrap').classList.toggle('hidden', !state.wecomEnabled);
+        return;
+      }
 
-function fillCountryOptions(sel, values, placeholder) {
-  sel.innerHTML = '';
-  const o0 = document.createElement('option');
-  o0.value = ''; o0.textContent = placeholder;
-  sel.appendChild(o0);
-  // 固定显示全部国家（不依赖服务器字典，字典过期时也能选到国家）
-  const grouped = new Set(COUNTRY_GROUPS.flatMap((g) => g.countries));
-  COUNTRY_GROUPS.forEach((g) => {
-    const og = document.createElement('optgroup');
-    og.label = dataLabel('market', g.region);
-    g.countries.forEach((c) => {
-      const o = document.createElement('option');
-      o.value = c; o.textContent = dataLabel('market', c);
-      og.appendChild(o);
+      state.authenticated = true;
+      state.me = data.me;
+      state.user = data.user;
+      state.users = data.users || [];
+      state.meetings = data.meetings || [];
+      state.auditLogs = data.auditLogs || [];
+
+      $('loginOverlay').classList.add('hidden');
+      $('app').classList.remove('hidden');
+
+      const isAdmin = state.user && state.user.role === 'admin';
+      $('navMembers').classList.toggle('hidden', !isAdmin);
+      $('mnavMembers').classList.toggle('hidden', !isAdmin);
+      $('navAudit').classList.toggle('hidden', !isAdmin);
+      $('adminFootLinks').classList.toggle('hidden', !isAdmin);
+      $('importWecomMemberBtn').classList.toggle('hidden', !state.wecomEnabled);
+      $('pickExpectedWecomBtn').classList.toggle('hidden', !state.wecomEnabled);
+      updateMeBadge();
+
+      renderFilterSelects();
+      renderAll();
+      connectSse();
+      handleDeepLink();
+    } catch (e) {
+      toast(e.message || t('opFailed'), true);
+    }
+  }
+
+  function handleDeepLink() {
+    if (state.deepLinkHandled) return;
+    state.deepLinkHandled = true;
+    const params = new URLSearchParams(location.search);
+    const mid = params.get('meeting');
+    const view = params.get('view');
+    if (mid && state.meetings.some((m) => m.id === mid)) {
+      openDetailModal(mid, view === 'minutes' ? 'minutes' : 'checkins');
+    }
+  }
+
+  function connectSse() {
+    if (state.sse) return;
+    const es = new EventSource('/api/events');
+    state.sse = es;
+    es.addEventListener('connected', () => {
+      $('connBadge').classList.remove('offline');
+      $('connText').textContent = t('connected');
     });
-    sel.appendChild(og);
-  });
-  const extra = (values || []).filter((v) => v && !grouped.has(v));
-  if (extra.length) {
-    const og = document.createElement('optgroup');
-    og.label = t('otherMarkets');
-    extra.forEach((v) => {
-      const o = document.createElement('option');
-      o.value = v; o.textContent = dataLabel('market', v);
-      og.appendChild(o);
-    });
-    sel.appendChild(og);
+    es.addEventListener('changed', () => { refreshData(); });
+    es.addEventListener('checkin', () => { refreshData(); });
+    es.onerror = () => {
+      $('connBadge').classList.add('offline');
+      $('connText').textContent = t('disconnected');
+    };
   }
-}
 
-// 国家 → 区域映射（统计按区域聚合；未归类市场计入“其他”）；空值保持 '-' 与旧口径一致
-function regionOf(c) {
-  if (!c) return '-';
-  const hit = COUNTRY_GROUPS.find((g) => g.countries.includes(c) || g.region === c);
-  return hit ? hit.region : '其他';
-}
-
-function countryColor(c) {
-  if (COUNTRY_COLORS[c]) return COUNTRY_COLORS[c];
-  const hit = Object.keys(COUNTRY_COLORS).find((k) => k !== '其他' && c && c.includes(k));
-  return hit ? COUNTRY_COLORS[hit] : COUNTRY_COLORS['其他'];
-}
-
-/* ---------------- API ---------------- */
-async function api(path, opts = {}) {
-  const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json' },
-    ...opts,
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || res.status);
-  return data;
-}
-
-function applyData(data) {
-  S.users = data.users || [];
-  S.meetings = data.meetings || [];
-  S.dicts = data.dictionaries || { countries: [], types: [] };
-  S.meta = data.meta || { reminderMinutes: 10, reminderSound: true, timezone: 'Asia/Shanghai' };
-  S.wecom = data.wecom || { enabled: false };
-  S.mail = data.mail || { enabled: false };
-  S.auditLogs = data.auditLogs || [];
-  if (data.me) S.me = (data.users || []).find((u) => u.id === data.me) || null;
-  renderAll();
-}
-
-// 登录后刷新全量数据；未登录返回 false
-async function refreshData() {
-  const data = await api('/api/bootstrap');
-  if (!data.authenticated) return false;
-  applyData(data);
-  return true;
-}
-
-// 兼容旧调用点（登录后刷新）
-async function loadBootstrap() { await refreshData(); }
-
-/* ---------------- 提醒（浏览器通知 + 声音） ---------------- */
-let audioCtx = null;
-function beep() {
-  try {
-    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.connect(gain); gain.connect(audioCtx.destination);
-    osc.type = 'sine'; osc.frequency.value = 880;
-    gain.gain.setValueAtTime(0.001, audioCtx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.35, audioCtx.currentTime + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.7);
-    osc.start(); osc.stop(audioCtx.currentTime + 0.75);
-    setTimeout(() => { osc.frequency.value = 660; osc.start(audioCtx.currentTime); osc.stop(audioCtx.currentTime + 0.4); }, 250);
-  } catch (e) { /* 忽略声音失败 */ }
-}
-
-function notifyBrowser(title, body) {
-  try {
-    if (Notification.permission === 'granted') new Notification(title, { body, icon: 'favicon.svg' });
-  } catch (e) { /* 忽略 */ }
-}
-
-function pushReminder(payload) {
-  const m = payload.meeting;
-  if (!m) return;
-  // 到点二次提醒：未确认参会的人
-  if (payload.kind === 'ask') {
-    if (!S.me || !(m.employeeIds || []).includes(S.me.id)) return;
-    if ((m.confirmations || {})[S.me.id] === 'yes') return;
-    notifyBrowser(t('askTitle'), m.title + ' ' + m.start + '-' + m.end);
-    toastWithAction(`${t('askTitle')}：${m.title} ${fmtTimeRange(m, payload.occurrence)}`, t('confirmAttend'),
-      async () => {
+  let refreshPromise = null;
+  let refreshQueued = false;
+  async function refreshData() {
+    if (!state.authenticated) return;
+    if (refreshPromise) {
+      refreshQueued = true;
+      return refreshPromise;
+    }
+    refreshPromise = (async () => {
+      do {
+        refreshQueued = false;
         try {
-          await api(`/api/meetings/${m.id}/confirm`, { method: 'PATCH', body: { value: 'yes' } });
-          toast(t('saved'));
-          await loadBootstrap();
-        } catch (e) { toast(e.message, 'error'); }
-      }, 20000);
-    return;
-  }
-  // 普通会前提醒：仅参会人展示
-  if (S.me && !(m.employeeIds || []).includes(S.me.id)) return;
-  const names = m.employeeIds.map((id) => userOf(id)).filter(Boolean).map((u) => u.name).join(', ');
-  const mm = Math.round(payload.minutesBefore);
-  const title = S.lang === 'zh' ? `${m.title} · ${t('remindNow')}` : `${m.title} · Reminder`;
-  const when = mm <= 0 ? t('remindAt') : mm + t('minUnit') + ' ' + t('remindMinutes');
-  const body = S.lang === 'zh'
-    ? `${payload.occurrence} ${m.start}-${m.end}，${when} · ${names}`
-    : `${payload.occurrence} ${m.start}-${m.end}, ${when} · ${names}`;
-  if (S.me && S.soundPref) beep();
-  notifyBrowser(title, body);
-  S.reminders.unshift({ ...payload, at: Date.now() });
-  if (S.reminders.length > 20) S.reminders.length = 20;
-  S.unreadReminders += 1;
-  renderBell();
-  toast(`${m.title} · ${fmtTimeRange(m, payload.occurrence)} · ${when}`, 'warn');
-}
-
-function connectSSE() {
-  const es = new EventSource('/api/events');
-  es.addEventListener('changed', () => { if (S.me) refreshData().catch(() => {}); });
-  es.addEventListener('reminder', (e) => {
-    try { pushReminder(JSON.parse(e.data)); } catch (err) { /* 忽略 */ }
-  });
-  es.addEventListener('meetingChange', (e) => {
-    let d;
-    try { d = JSON.parse(e.data); } catch (err) { return; }
-    if (!S.me || !d) return;
-    if (d.by && d.by === myName(S.me)) return; // 自己操作不重复提示
-    const m = S.meetings.find((x) => x.id === d.meetingId);
-    const isMine = m && (m.employeeIds || []).includes(S.me.id);
-    if (!isMine && S.me.role !== 'admin') return;
-    const label = t('mc_' + d.action) || t('mc_updated');
-    const occ = d.occurrence ? ' · ' + d.occurrence : '';
-    toast(`${label}：${d.title}${occ}`, (d.action === 'deleted' || d.action === 'cancelled') ? 'warn' : '');
-  });
-  es.onopen = () => $('connBadge').classList.remove('off');
-  es.onerror = () => $('connBadge').classList.add('off');
-}
-
-/* ---------------- Toast ---------------- */
-function toast(msg, type = '') {
-  const el = document.createElement('div');
-  el.className = 'toast ' + type;
-  el.textContent = msg;
-  $('toasts').appendChild(el);
-  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 320); }, 3200);
-}
-
-// 带操作按钮的 toast（撤销、确认等）
-function toastWithAction(msg, actionLabel, onAction, ms = 6000) {
-  const el = document.createElement('div');
-  el.className = 'toast';
-  const span = document.createElement('span');
-  span.textContent = msg;
-  const btn = document.createElement('button');
-  btn.className = 'toast-act';
-  btn.textContent = actionLabel;
-  btn.onclick = () => { onAction(); el.classList.add('out'); setTimeout(() => el.remove(), 320); };
-  el.appendChild(span);
-  el.appendChild(btn);
-  $('toasts').appendChild(el);
-  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 320); }, ms);
-}
-
-/* ---------------- 工具 ---------------- */
-function userOf(id) { return S.users.find((u) => u.id === id); }
-function userName(u) { return S.lang === 'zh' || !(u && u.nameEn) ? (u ? u.name : '') : (u.nameEn || u.name); }
-function activeUsers() { return S.users.filter((u) => u.active); }
-function isAdmin() { return S.me && S.me.role === 'admin'; }
-function myName(u) { return u ? (u.nameEn && S.lang === 'en' ? u.nameEn : u.name) : ''; }
-
-function initials(name) {
-  const parts = String(name || '').split(/[\s-]+/).filter(Boolean);
-  if (!parts.length) return '?';
-  const zh = parts[0].match(/[\u4e00-\u9fa5]/);
-  return zh ? parts[0][0] : parts.slice(0, 2).map((p) => p[0]).join('').toUpperCase();
-}
-
-function statusOf(m) { return m.status || 'planned'; }
-
-/* ---------------- 渲染入口 ---------------- */
-function renderAll() {
-  renderCalendar();
-  renderList();
-  renderStats();
-  renderMembers();
-  renderAudit();
-  renderBell();
-  renderFormLists();
-  updateTzBadge();
-}
-
-/* ---------------- 登录 / 登出 ---------------- */
-function enterApp() {
-  if (!S.me) return;
-  $('loginOverlay').classList.add('hidden');
-  $('app').classList.remove('hidden');
-  $('meName').textContent = myName(S.me);
-  $('navMembers').classList.toggle('hidden', !isAdmin());
-  $('navAudit').classList.toggle('hidden', !isAdmin());
-  document.querySelectorAll('#mobileNav .mnav-item[data-tab="members"], #mobileNav .mnav-item[data-tab="audit"]').forEach((b) => b.classList.toggle('hidden', !isAdmin()));
-  renderAll();
-  if (typeof Notification !== 'undefined' && Notification.requestPermission) {
-    Notification.requestPermission().catch(() => {});
-  }
-}
-
-function showWecomLoginOptions() {
-  $('wecomLoginBtn').classList.remove('hidden');
-  $('wecomQrBtn').classList.remove('hidden');
-  $('loginDivider').classList.remove('hidden');
-}
-
-async function logout() {
-  try { await api('/api/auth/logout', { method: 'POST' }); } catch (e) { /* 忽略 */ }
-  S.me = null;
-  $('app').classList.add('hidden');
-  showWecomLoginOptions();
-  $('loginOverlay').classList.remove('hidden');
-  $('loginForm').reset();
-  $('loginError').classList.add('hidden');
-}
-
-/* ---------------- 导航 ---------------- */
-function switchTab(tab) {
-  S.tab = tab;
-  document.querySelectorAll('.nav-item, .mnav-item').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
-  document.querySelectorAll('.tab').forEach((s) => s.classList.toggle('active', s.id === 'tab-' + tab));
-  $('pageTitle').textContent = t({
-    calendar: 'nav_calendar', list: 'nav_list', stats: 'nav_stats', members: 'nav_members', audit: 'nav_audit'
-  }[tab]);
-  $('monthNav').classList.toggle('hidden', tab !== 'calendar');
-  $('addMeetingBtn').classList.toggle('hidden', tab === 'members' || tab === 'audit');
-  $('pageTitle').classList.toggle('m-hide', window.innerWidth <= 860 && tab === 'calendar');
-}
-
-/* ---------------- 日历 ---------------- */
-function renderCalendar() {
-  $('monthLabel').textContent = fmtMonth(S.viewDate);
-  const year = S.viewDate.getFullYear(), month = S.viewDate.getMonth();
-  const first = new Date(year, month, 1);
-  const start = new Date(first);
-  start.setDate(first.getDate() - ((first.getDay() + 6) % 7)); // 周一起始
-  const todayISO = isoDate(new Date());
-  const from = isoDate(start);
-  const end = new Date(start); end.setDate(start.getDate() + 41);
-  const to = isoDate(end);
-
-  const wd = $('weekdays');
-  wd.innerHTML = '';
-  (S.lang === 'zh' ? WDAYS_ZH : WDAYS_EN).forEach((w, i) => {
-    const d = document.createElement('div');
-    d.textContent = w;
-    if (i >= 5) d.style.color = 'var(--amber)';
-    wd.appendChild(d);
-  });
-
-  const grid = $('calendarGrid');
-  grid.innerHTML = '';
-  const byDate = {};
-  S.meetings.forEach((m) => {
-    D.occurrences(m, from, to).forEach((d) => {
-      (byDate[d] = byDate[d] || []).push(m);
+          const data = await api('GET', '/api/bootstrap');
+          if (!data.authenticated) {
+            location.reload();
+            return;
+          }
+          state.user = data.user;
+          state.users = data.users || [];
+          state.meetings = data.meetings || [];
+          state.meta = data.meta || state.meta;
+          state.auditLogs = data.auditLogs || [];
+          updateMeBadge();
+          renderAll();
+          if (state.detailMeetingId && !$('detailModal').classList.contains('hidden')) {
+            renderDetailModal();
+          }
+        } catch (e) { /* 静默重试 */ }
+      } while (refreshQueued);
+    })().finally(() => {
+      refreshPromise = null;
     });
-  });
+    return refreshPromise;
+  }
 
-  for (let i = 0; i < 42; i++) {
-    const d = new Date(start); d.setDate(start.getDate() + i);
-    const iso = isoDate(d);
-    const cell = document.createElement('div');
-    cell.className = 'day-cell' + (d.getMonth() !== month ? ' other' : '') + (iso === todayISO ? ' today' : '') + ((d.getDay() === 0 || d.getDay() === 6) ? ' weekend' : '');
-    const num = document.createElement('div');
-    num.className = 'day-num';
-    num.textContent = d.getDate();
-    cell.appendChild(num);
-    const list = byDate[iso] || [];
-    const cells = document.createElement('div');
-    cells.className = 'day-cells';
-    const maxShow = 4;
-    list.slice(0, maxShow).forEach((m) => {
-      const st = statusOf(m);
-      const chip = document.createElement('div');
-      chip.className = 'meeting-chip' + (st === 'cancelled' ? ' chip-cancelled' : '') + (st === 'done' ? ' chip-done' : '');
-      chip.style.background = st === 'cancelled' ? undefined : countryColor(m.country);
-      chip.title = `${m.title} ${fmtTimeRangeFull(m, iso)}`;
-      const time = document.createElement('span');
-      time.className = 'chip-time'; time.textContent = localHM(iso, m.start);
-      chip.appendChild(time);
-      if (st === 'done') {
-        const ck = document.createElement('span');
-        ck.className = 'chip-check'; ck.textContent = '✓';
-        chip.appendChild(ck);
+  /* ------------------------------ 导航与筛选 ------------------------------ */
+
+  function switchTab(tab) {
+    state.activeTab = tab;
+    document.querySelectorAll('.nav-item, .mnav-item').forEach((el) => {
+      el.classList.toggle('active', el.dataset.tab === tab);
+    });
+    document.querySelectorAll('.tab').forEach((sec) => {
+      sec.classList.toggle('active', sec.id === 'tab-' + tab);
+    });
+    $('pageTitle').textContent = t('nav_' + tab);
+    closeSidebar();
+    renderAll();
+  }
+
+  function closeSidebar() {
+    $('sidebar').classList.remove('open');
+    $('sidebarBackdrop').classList.remove('show');
+  }
+
+  function renderFilterSelects() {
+    const prevMin = $('fMinutes').value;
+    $('fMinutes').innerHTML = `
+      <option value="">${esc(t('filterMinutesAll'))}</option>
+      <option value="pending">${esc(t('minutesPending'))}</option>
+      <option value="uploaded">${esc(t('minutesUploaded'))}</option>
+    `;
+    if (prevMin) $('fMinutes').value = prevMin;
+    document.querySelectorAll('#statusFilterSeg .seg-item').forEach((b) => {
+      b.classList.toggle('active', b.dataset.fstatus === state.statusFilter);
+    });
+  }
+
+  function renderAll() {
+    if (!state.authenticated) return;
+    renderMeetingsTab();
+    if (state.activeTab === 'mine') renderMineTab();
+    if (state.activeTab === 'stats') renderStatsTab();
+    if (state.activeTab === 'members') renderMembersTab();
+    if (state.activeTab === 'audit') renderAuditTab();
+  }
+
+  /* ------------------------------ Tab 1: 会议签到 ------------------------------ */
+
+  function sortedMeetings(list) {
+    const order = { open: 0, pending: 1, closed: 2 };
+    return [...list].sort((a, b) => {
+      if (order[a.checkinStatus] !== order[b.checkinStatus]) {
+        return order[a.checkinStatus] - order[b.checkinStatus];
       }
-      const txt = document.createElement('span');
-      txt.textContent = m.title;
-      chip.appendChild(txt);
-      if (m.repeat === 'weekly') {
-        const rep = document.createElement('span');
-        rep.className = 'rep'; rep.textContent = t('repeatBadge');
-        chip.appendChild(rep);
-      }
-      chip.onclick = (ev) => { ev.stopPropagation(); openDetail(m.id, iso); };
-      cells.appendChild(chip);
+      return `${b.date} ${b.startTime}`.localeCompare(`${a.date} ${a.startTime}`);
     });
-    if (list.length > maxShow) {
-      const more = document.createElement('div');
-      more.className = 'more-chip';
-      more.textContent = S.lang === 'zh' ? `+${list.length - maxShow} 场` : `+${list.length - maxShow} more`;
-      cells.appendChild(more);
-    }
-    cell.appendChild(cells);
-    if (!list.length && iso < todayISO && d.getMonth() === month) cell.style.opacity = 0.75;
-    cell.onclick = () => openMeetingModal(null, iso);
-    grid.appendChild(cell);
   }
-}
 
-/* ---------------- 列表 ---------------- */
-function filteredMeetings() {
-  const f = S.listFilters;
-  return S.meetings.filter((m) => {
-    if (f.country && m.country !== f.country) return false;
-    if (f.type && m.type !== f.type) return false;
-    if (f.employee) {
-      if (f.employee === '__none__') { if (m.employeeIds.length) return false; }
-      else if (!m.employeeIds.includes(f.employee)) return false;
-    }
-    if (f.status && (m.status || 'planned') !== f.status) return false;
-    if (f.from && m.date < f.from) return false;
-    if (f.to && m.date > f.to) return false;
-    if (f.search && !m.title.toLowerCase().includes(f.search.toLowerCase())) return false;
-    return true;
-  }).sort((a, b) => a.date === b.date ? (a.start < b.start ? -1 : 1) : (a.date < b.date ? -1 : 1));
-}
+  function renderMeetingsTab() {
+    const today = todayStr();
+    const todayCount = state.meetings.filter((m) => m.date === today).length;
+    const openCount = state.meetings.filter((m) => m.checkinStatus === 'open').length;
+    const totalCheckins = state.meetings.reduce((sum, m) => sum + ((m.stats && m.stats.presentCount) || 0), 0);
+    const pendingMinutes = state.meetings.filter((m) => !(m.stats && m.stats.minutesUploaded)).length;
 
-function renderList() {
-  const f = S.listFilters;
-  const setOpts = (sel, list, selected, placeholder, kind) => {
-    sel.innerHTML = '';
-    const o0 = document.createElement('option');
-    o0.value = ''; o0.textContent = placeholder;
-    sel.appendChild(o0);
-    list.forEach((v) => {
-      const o = document.createElement('option');
-      o.value = v; o.textContent = kind ? dataLabel(kind, v) : v;
-      sel.appendChild(o);
-    });
-    sel.value = selected;
-  };
-  fillCountryOptions($('fCountry'), S.dicts.countries, t('filterCountry'));
-  $('fCountry').value = f.country || '';
-  setOpts($('fType'), S.dicts.types, f.type, t('filterType'), 'type');
-  const stSel = $('fStatus');
-  stSel.innerHTML = '';
-  [
-    ['', t('filterStatus')],
-    ['planned', t('st_planned')],
-    ['done', t('st_done')],
-    ['cancelled', t('st_cancelled')]
-  ].forEach(([v, label]) => {
-    const o = document.createElement('option');
-    o.value = v; o.textContent = label;
-    stSel.appendChild(o);
-  });
-  stSel.value = f.status || '';
-  const empSel = $('fEmployee');
-  empSel.innerHTML = '';
-  const e0 = document.createElement('option'); e0.value = ''; e0.textContent = t('filterEmployee'); empSel.appendChild(e0);
-  const e1 = document.createElement('option'); e1.value = '__none__'; e1.textContent = `${t('filterAll')} · ${t('filterNoEmployee')}`; empSel.appendChild(e1);
-  activeUsers().forEach((u) => {
-    const o = document.createElement('option');
-    o.value = u.id; o.textContent = myName(u);
-    empSel.appendChild(o);
-  });
-  empSel.value = f.employee || '';
-  $('fFrom').value = f.from;
-  $('fTo').value = f.to;
-  $('fSearch').value = f.search;
-
-  const rows = filteredMeetings();
-  const tb = $('meetingTbody');
-  tb.innerHTML = '';
-  rows.forEach((m) => {
-    const st = statusOf(m);
-    const tr = document.createElement('tr');
-    if (st === 'cancelled') tr.className = 'row-cancelled';
-    const tds = [
-      `<td data-label="${t('date')}" class="nowrap">${fmtDate(m.date)}<div class="cell-sub">${fmtTimeRange(m)}${m.repeat === 'weekly' ? ' · ' + t('repeatBadge') : ''}</div></td>`,
-      `<td data-label="${t('meetingTitle')}" class="meeting-title"><b>${esc(m.title)}</b> <span class="tag tag-status st-${st}">${t('st_' + st)}</span>${m.note ? `<div class="cell-sub">${esc(m.note)}</div>` : ''}</td>`,
-      `<td data-label="${t('country')}"><span class="tag tag-country" style="background:${countryColor(m.country)}">${esc(dataLabel('market', m.country || '-'))}</span></td>`,
-      `<td data-label="${t('meetingType')}"><span class="tag tag-type">${esc(dataLabel('type', m.type || '-'))}</span></td>`,
-      `<td data-label="${t('employees')}">${m.employeeIds.map((id) => userOf(id)).filter(Boolean).map((u) => `<span class="mini-avatar" title="${esc(myName(u))}">${esc(initials(myName(u)))}</span>`).join('') || '-'}</td>`,
-      `<td data-label="${t('channel')}">${esc(m.channel || '-')}</td>`,
-      `<td class="row-ops" data-label=""><button class="btn-link" data-view="${m.id}" data-i18n-view="view">${t('view')}</button>${m.repeat === 'weekly' && st !== 'cancelled' ? '<button class="btn-link danger-link" data-cancel-series="' + m.id + '">' + t('cancelSeries') + '</button>' : ''}</td>`
+    $('kpiGrid').innerHTML = [
+      kpiCardHtml(t('kpiTodayMeetings'), todayCount, { iconName: 'calendar', iconCls: 'blue' }),
+      kpiCardHtml(t('kpiOpenMeetings'), openCount, { valueCls: 'accent', iconName: 'pulse', iconCls: 'emerald' }),
+      kpiCardHtml(t('kpiTotalCheckins'), totalCheckins, { iconName: 'users' }),
+      kpiCardHtml(t('kpiPendingMinutes'), pendingMinutes, { valueCls: pendingMinutes > 0 ? 'amber' : '', iconName: 'file', iconCls: 'amber' })
     ].join('');
-    tr.innerHTML = tds;
-    tr.querySelector('[data-view]').onclick = () => openDetail(m.id);
-    const cancelSeries = tr.querySelector('[data-cancel-series]');
-    if (cancelSeries) cancelSeries.onclick = () => cancelMeetingSeries(m.id);
-    tb.appendChild(tr);
-  });
-  $('listEmpty').classList.toggle('hidden', rows.length > 0);
-  $('listEmpty').textContent = t('noMeetings');
-}
 
-/* ---------------- 数据指标 ---------------- */
-function scopeStart(scope) {
-  const now = new Date();
-  if (scope === 'month') return isoDate(new Date(now.getFullYear(), now.getMonth(), 1));
-  if (scope === '3m') { const d = new Date(now); d.setDate(d.getDate() - 89); return isoDate(d); }
-  if (scope === 'year') return `${now.getFullYear()}-01-01`;
-  return '';
-}
+    const stFilter = state.statusFilter;
+    const minFilter = $('fMinutes').value;
+    const fromDate = $('fFrom').value;
+    const toDate = $('fTo').value;
+    const kw = $('fSearch').value.trim().toLowerCase();
 
-// 统计口径：范围内（截至今天）实际应开场次，已取消不计，周重复按实际场次计
-function rowsInRange(from, to) {
-  const rows = [];
-  for (const m of S.meetings) {
-    if (statusOf(m) === 'cancelled') continue;
-    for (const d of D.occurrences(m, from, to)) rows.push({ m, date: d });
-  }
-  return rows;
-}
-
-function scopedRows() {
-  return rowsInRange(scopeStart(S.statsScope) || '0000-01-01', isoDate(new Date()));
-}
-
-// 上一同长周期（用于环比），'all' 返回 null
-function prevPeriod(scope) {
-  const now = new Date();
-  if (scope === 'month') {
-    const f = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    const t = new Date(now.getFullYear(), now.getMonth(), 0);
-    return { from: isoDate(f), to: isoDate(t) };
-  }
-  if (scope === '3m') {
-    const t = new Date(now); t.setDate(t.getDate() - 90);
-    const f = new Date(t); f.setDate(f.getDate() - 90);
-    return { from: isoDate(f), to: isoDate(t) };
-  }
-  if (scope === 'year') {
-    return { from: `${now.getFullYear() - 1}-01-01`, to: `${now.getFullYear() - 1}-12-31` };
-  }
-  return null;
-}
-
-function deltaPct(cur, prev) {
-  if (!prev) return null;
-  return Math.round(((cur - prev) / prev) * 100);
-}
-
-function aggBy(list, keyFn) {
-  const map = new Map();
-  list.forEach((r) => {
-    const k = keyFn(r);
-    if (!map.has(k)) map.set(k, { key: k, count: 0, minutes: 0 });
-    const v = map.get(k);
-    v.count += 1;
-    v.minutes += D.minutesOf(r.m);
-  });
-  return Array.from(map.values()).sort((a, b) => b.count - a.count);
-}
-
-function fmtHours(min) { return (min / 60).toFixed(1); }
-
-function niceMax(v) {
-  if (!(v > 0)) return 1;
-  const p = Math.pow(10, Math.floor(Math.log10(v)));
-  const n = v / p;
-  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p;
-}
-
-function renderBars(el, items, colorFn) {
-  el.innerHTML = '';
-  if (!items.length) {
-    el.innerHTML = `<div class="empty">${t('noStats')}</div>`;
-    return;
-  }
-  const total = items.reduce((s, x) => s + x.count, 0);
-  const totalMin = items.reduce((s, x) => s + (x.minutes || 0), 0);
-  const summary = document.createElement('div');
-  summary.className = 'bars-summary';
-  summary.textContent = `${t('statTotal')} ${total}${t('countUnit')} · ${fmtHours(totalMin)}${t('hourUnit')}`;
-  el.appendChild(summary);
-  const legend = document.createElement('div');
-  legend.className = 'bars-legend';
-  legend.innerHTML = `<span class="lg-dot lg-count"></span>${t('statShare')}<span class="lg-dot lg-hours"></span>${t('statHoursShare')}`;
-  el.appendChild(legend);
-  const max = Math.max(...items.map((i) => i.count), 1);
-  const maxMin = Math.max(...items.map((i) => i.minutes || 0), 1);
-  items.forEach((i) => {
-    const row = document.createElement('div');
-    row.className = 'bar-row';
-    const pct = total ? Math.round((i.count / total) * 100) : 0;
-    row.title = `${i.key} · ${i.count}${t('countUnit')} · ${fmtHours(i.minutes)}${t('hourUnit')} · ${pct}%`;
-    const label = document.createElement('div');
-    const displayKey = displayDataLabel(i.key);
-    label.className = 'bar-label'; label.textContent = displayKey; label.title = displayKey;
-    const track = document.createElement('div');
-    track.className = 'bar-track';
-    const fill = document.createElement('div');
-    fill.className = 'bar-fill';
-    fill.style.background = colorFn(i.key);
-    fill.style.width = Math.max(3, (i.count / max) * 100) + '%';
-    const sub = document.createElement('div');
-    sub.className = 'bar-fill sub';
-    sub.style.width = Math.max(2, ((i.minutes || 0) / maxMin) * 100) + '%';
-    track.appendChild(fill); track.appendChild(sub);
-    const val = document.createElement('div');
-    val.className = 'bar-val';
-    val.innerHTML = `${i.count}${t('countUnit')}<span class="bar-pct"> · ${pct}%</span>`;
-    row.appendChild(label); row.appendChild(track); row.appendChild(val);
-    el.appendChild(row);
-  });
-}
-
-function renderTrend(el, rows) {
-  const now = new Date();
-  const ws = D.startOfWeek(now);
-  const weeks = [];
-  for (let i = 11; i >= 0; i--) {
-    const s = new Date(ws); s.setDate(ws.getDate() - i * 7);
-    const e = new Date(s); e.setDate(s.getDate() + 6);
-    const sISO = isoDate(s), eISO = isoDate(e);
-    const wk = rows.filter((r) => r.date >= sISO && r.date <= eISO);
-    weeks.push({
-      label: `${s.getMonth() + 1}/${s.getDate()}`,
-      range: `${s.getMonth() + 1}/${s.getDate()}–${e.getMonth() + 1}/${e.getDate()}`,
-      count: wk.length,
-      minutes: wk.reduce((sum, r) => sum + D.minutesOf(r.m), 0)
+    const filtered = sortedMeetings(state.meetings).filter((m) => {
+      if (stFilter && m.checkinStatus !== stFilter) return false;
+      if (minFilter === 'uploaded' && !(m.stats && m.stats.minutesUploaded)) return false;
+      if (minFilter === 'pending' && (m.stats && m.stats.minutesUploaded)) return false;
+      if (fromDate && m.date < fromDate) return false;
+      if (toDate && m.date > toDate) return false;
+      if (kw) {
+        const hay = `${m.title} ${m.location} ${m.hostName} ${m.agenda}`.toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
     });
+
+    const listEl = $('meetingList');
+    const emptyEl = $('meetingEmpty');
+    if (!filtered.length) {
+      listEl.innerHTML = '';
+      emptyEl.classList.remove('hidden');
+      emptyEl.innerHTML = emptyStateHtml(state.meetings.length ? t('emptyFiltered') : t('emptyMeetings'));
+      return;
+    }
+    emptyEl.classList.add('hidden');
+
+    listEl.innerHTML = filtered.map((m) => {
+      const st = m.stats || {};
+      const pct = st.expectedCount > 0 ? Math.min(100, Math.round((st.expectedPresentCount / st.expectedCount) * 100)) : (st.presentCount > 0 ? 100 : 0);
+      const progressText = st.expectedCount > 0
+        ? (st.presentCount !== st.expectedPresentCount
+          ? `${t('statPresent')} ${st.presentCount} (${st.expectedPresentCount}/${st.expectedCount} · ${st.attendanceRate}%)`
+          : `${st.expectedPresentCount}/${st.expectedCount} (${st.attendanceRate}%)`)
+        : `${t('presentCountLabel', { n: st.presentCount || 0 })} · ${t('openCheckinMode')}`;
+      const minPill = st.minutesUploaded
+        ? `<span class="pill pill-ok">${icon('file', 'ico ico-sm')}<span>${esc(t('minutesUploaded'))}${st.attachmentCount ? ` (${st.attachmentCount})` : ''}</span></span>`
+        : `<span class="pill pill-muted">${esc(t('minutesPending'))}</span>`;
+      const myPill = m.myCheckin ? recordStatusPill(m.myCheckin.status) : '';
+      const qrTag = m.qrMode === 'dynamic'
+        ? t('qrModeTagDynamic', { n: m.qrRefreshSeconds })
+        : t('qrModeTagStatic');
+
+      return `
+        <div class="meeting-card st-${esc(m.checkinStatus)}">
+          <div class="meeting-main">
+            <div class="meeting-head">
+              ${statusPill(m.checkinStatus)}
+              <span class="meeting-title" data-open-detail="${esc(m.id)}">${esc(m.title)}</span>
+              ${minPill}
+              ${myPill}
+            </div>
+            <div class="meeting-meta">
+              <span class="meta-item">${icon('calendar')}<span class="tabular">${esc(m.date)} ${esc(m.startTime)}–${esc(m.endTime)}</span></span>
+              ${m.location ? `<span class="meta-item">${icon('pin')}<span>${esc(m.location)}</span></span>` : ''}
+              ${m.hostName ? `<span class="meta-item">${icon('mic')}<span>${esc(m.hostName)}</span></span>` : ''}
+              <span class="meta-item">${icon(m.qrMode === 'dynamic' ? 'shield' : 'qr')}<span>${esc(qrTag)}</span></span>
+            </div>
+            <div class="meeting-progress">
+              <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+              <span class="progress-text">${esc(progressText)}${st.lateCount ? ` · ${esc(t('rec_late'))} ${st.lateCount}` : ''}</span>
+            </div>
+          </div>
+          <div class="meeting-actions">
+            ${m.canManage ? `<a class="btn btn-soft btn-sm" href="/screen?id=${encodeURIComponent(m.id)}" target="_blank" rel="noopener">${icon('qr')}<span>${esc(t('openScreen'))}</span></a>` : ''}
+            <button type="button" class="btn btn-ghost btn-sm" data-open-minutes="${esc(m.id)}">${icon('file')}<span>${esc(t('tabMinutes'))}</span></button>
+            <button type="button" class="btn btn-primary btn-sm" data-open-detail="${esc(m.id)}">${esc(t('viewDetail'))}</button>
+          </div>
+        </div>
+      `;
+    }).join('');
   }
-  el.innerHTML = '';
-  if (!rows.length) {
-    el.innerHTML = `<div class="empty">${t('noStats')}</div>`;
-    return;
-  }
-  const SVG_NS = 'http://www.w3.org/2000/svg';
-  const W = 720, H = 220, padL = 46, padR = 14, padT = 14, padB = 28;
-  const plotW = W - padL - padR, plotH = H - padT - padB;
-  const metric = S.statsTrendMetric === 'minutes' ? 'minutes' : 'count';
-  const max = niceMax(Math.max(...weeks.map((w) => w[metric]), 0));
-  const x = (i) => padL + (i * plotW) / (weeks.length - 1);
-  const y = (v) => padT + plotH * (1 - (max ? v / max : 0));
-  const pts = weeks.map((w, i) => ({ x: x(i), y: y(w[metric]), v: w[metric] }));
-  const fmtTick = (v) => metric === 'minutes'
-    ? (v >= 60 ? `${(v / 60).toFixed(1)}${t('hourUnit')}` : `${Math.round(v)}${t('minUnit')}`)
-    : (Number.isInteger(v) ? String(v) : v.toFixed(1));
 
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-  svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
-  svg.setAttribute('role', 'img');
+  /* ------------------------------ Tab 2: 我的记录 ------------------------------ */
 
-  const defs = document.createElementNS(SVG_NS, 'defs');
-  const gid = 'trendFill_' + (el.id || 'chart');
-  const grad = document.createElementNS(SVG_NS, 'linearGradient');
-  grad.id = gid;
-  grad.setAttribute('x1', '0'); grad.setAttribute('y1', '0'); grad.setAttribute('x2', '0'); grad.setAttribute('y2', '1');
-  const st1 = document.createElementNS(SVG_NS, 'stop');
-  st1.setAttribute('offset', '0%'); st1.setAttribute('stop-color', '#1F5C4D'); st1.setAttribute('stop-opacity', '.26');
-  const st2 = document.createElementNS(SVG_NS, 'stop');
-  st2.setAttribute('offset', '100%'); st2.setAttribute('stop-color', '#1F5C4D'); st2.setAttribute('stop-opacity', '.02');
-  grad.appendChild(st1); grad.appendChild(st2); defs.appendChild(grad); svg.appendChild(defs);
+  function renderMineTab() {
+    const meId = state.me;
+    const mine = sortedMeetings(state.meetings).filter((m) =>
+      m.myCheckin ||
+      (m.expectedUserIds || []).includes(meId) ||
+      m.organizerId === meId ||
+      (m.recorderIds || []).includes(meId)
+    );
 
-  const grid = document.createElementNS(SVG_NS, 'g');
-  grid.setAttribute('class', 'trend-grid');
-  const ticks = max > 1 ? [0, max / 2, max] : [0, max];
-  ticks.forEach((tv) => {
-    const line = document.createElementNS(SVG_NS, 'line');
-    line.setAttribute('x1', padL); line.setAttribute('x2', W - padR);
-    line.setAttribute('y1', y(tv)); line.setAttribute('y2', y(tv));
-    grid.appendChild(line);
-    const text = document.createElementNS(SVG_NS, 'text');
-    text.setAttribute('x', padL - 6); text.setAttribute('y', y(tv) + 3);
-    text.setAttribute('text-anchor', 'end');
-    text.textContent = fmtTick(tv);
-    grid.appendChild(text);
-  });
-  svg.appendChild(grid);
+    const joined = mine.filter((m) => m.myCheckin && m.myCheckin.status !== 'leave');
+    const ontime = joined.filter((m) => m.myCheckin.status === 'ontime').length;
+    const late = joined.filter((m) => m.myCheckin.status === 'late').length;
+    const minutesReady = mine.filter((m) => m.stats && m.stats.minutesUploaded).length;
 
-  const xlabels = document.createElementNS(SVG_NS, 'g');
-  weeks.forEach((w, i) => {
-    const text = document.createElementNS(SVG_NS, 'text');
-    text.setAttribute('class', 'trend-x');
-    text.setAttribute('x', x(i));
-    text.setAttribute('y', padT + plotH + 16);
-    text.setAttribute('text-anchor', 'middle');
-    text.textContent = w.label;
-    xlabels.appendChild(text);
-  });
-  svg.appendChild(xlabels);
-
-  // 本周高亮
-  const band = document.createElementNS(SVG_NS, 'rect');
-  band.setAttribute('x', pts[pts.length - 1].x - plotW / 22);
-  band.setAttribute('y', padT);
-  band.setAttribute('width', plotW / 11);
-  band.setAttribute('height', plotH);
-  band.setAttribute('class', 'trend-band');
-  svg.appendChild(band);
-
-  const linePath = pts.map((p, i) => `${i ? 'L' : 'M'} ${p.x} ${p.y}`).join(' ');
-  const area = document.createElementNS(SVG_NS, 'path');
-  area.setAttribute('class', 'trend-area');
-  area.setAttribute('d', `${linePath} L ${pts[pts.length - 1].x} ${padT + plotH} L ${pts[0].x} ${padT + plotH} Z`);
-  area.setAttribute('fill', `url(#${gid})`);
-  svg.appendChild(area);
-  const line = document.createElementNS(SVG_NS, 'path');
-  line.setAttribute('class', 'trend-line');
-  line.setAttribute('d', linePath);
-  svg.appendChild(line);
-
-  const maxVal = Math.max(...weeks.map((w) => w[metric]), 0);
-  const dots = document.createElementNS(SVG_NS, 'g');
-  pts.forEach((p) => {
-    const dot = document.createElementNS(SVG_NS, 'circle');
-    dot.setAttribute('class', 'trend-dot' + (p.v > 0 && p.v === maxVal ? ' max' : ''));
-    dot.setAttribute('cx', p.x); dot.setAttribute('cy', p.y);
-    dot.setAttribute('r', p.v > 0 ? 3.5 : 2);
-    dots.appendChild(dot);
-  });
-  svg.appendChild(dots);
-
-  const tip = document.createElement('div');
-  tip.className = 'trend-tip hidden';
-  const guide = document.createElement('div');
-  guide.className = 'trend-guide hidden';
-  const showTip = (i) => {
-    const w = weeks[i];
-    tip.innerHTML = `<b>${esc(w.range)}</b><div>${t('statMeetings')} ${w.count} · ${t('statDurationShort')} ${fmtHours(w.minutes)}${t('hourUnit')}</div>`;
-    tip.style.left = Math.min(Math.max((x(i) / W) * 100, 10), 90) + '%';
-    guide.style.left = (x(i) / W) * 100 + '%';
-    guide.style.top = (padT / H) * 100 + '%';
-    guide.style.height = (plotH / H) * 100 + '%';
-    tip.classList.remove('hidden');
-    guide.classList.remove('hidden');
-  };
-  const hideTip = () => { tip.classList.add('hidden'); guide.classList.add('hidden'); };
-
-  const hits = document.createElementNS(SVG_NS, 'g');
-  const slot = plotW / weeks.length;
-  pts.forEach((p, i) => {
-    const hit = document.createElementNS(SVG_NS, 'rect');
-    hit.setAttribute('x', p.x - slot / 2);
-    hit.setAttribute('y', padT);
-    hit.setAttribute('width', slot);
-    hit.setAttribute('height', plotH);
-    hit.setAttribute('class', 'trend-hit');
-    hit.addEventListener('mousemove', () => showTip(i));
-    hit.addEventListener('mouseleave', hideTip);
-    hits.appendChild(hit);
-  });
-  svg.appendChild(hits);
-
-  el.appendChild(svg);
-  el.appendChild(tip);
-  el.appendChild(guide);
-}
-
-function renderEmployeeStats(rows) {
-  const el = $('employeeBars');
-  el.innerHTML = '';
-  const sortBy = S.statsEmpSort === 'minutes' ? 'minutes' : 'count';
-  const items = activeUsers().map((u) => {
-    const ms = rows.filter((r) => r.m.employeeIds.includes(u.id));
-    return { id: u.id, key: myName(u), count: ms.length, minutes: ms.reduce((s, r) => s + D.minutesOf(r.m), 0) };
-  }).filter((i) => i.count > 0);
-  if (!items.length) {
-    el.innerHTML = `<div class="empty">${t('noStats')}</div>`;
-    return;
-  }
-  items.sort((a, b) => b[sortBy] - a[sortBy] || b.count - a.count);
-  const max = Math.max(...items.map((i) => i[sortBy]), 1);
-  const list = document.createElement('div');
-  list.className = 'rank-list';
-  items.forEach((i, idx) => {
-    const isMe = i.id === (S.me && S.me.id);
-    const row = document.createElement('div');
-    row.className = 'rank-row' + (isMe ? ' me' : '');
-    row.innerHTML =
-      `<div class="rank-no">${idx + 1}</div>` +
-      `<div class="rank-main"><div class="rank-name">${esc(i.key)}${isMe ? `<span class="rank-tag">${t('statMe')}</span>` : ''}</div>` +
-      `<div class="rank-track"><div class="rank-fill" style="width:${Math.max(2, (i[sortBy] / max) * 100)}%"></div></div></div>` +
-      `<div class="rank-nums"><div class="rank-count">${i.count}${t('countUnit')}</div><div class="rank-hours">${fmtHours(i.minutes)}${t('hourUnit')}</div></div>`;
-    list.appendChild(row);
-  });
-  el.appendChild(list);
-}
-
-function renderStats() {
-  const rows = scopedRows();
-  const mine = S.me ? rows.filter((r) => r.m.employeeIds.includes(S.me.id)) : [];
-  const isMine = S.statsView === 'mine';
-  $('statsTeamView').classList.toggle('hidden', isMine);
-  $('statsMineView').classList.toggle('hidden', !isMine);
-  document.querySelectorAll('#statsView .seg-item').forEach((b) => b.classList.toggle('active', b.dataset.view === S.statsView));
-  document.querySelectorAll('#statsScope .seg-item').forEach((b) => b.classList.toggle('active', b.dataset.scope === S.statsScope));
-  document.querySelectorAll('#trendMetricTeam .seg-item, #trendMetricMine .seg-item').forEach((b) => b.classList.toggle('active', b.dataset.metric === S.statsTrendMetric));
-  document.querySelectorAll('#empSort .seg-item').forEach((b) => b.classList.toggle('active', b.dataset.sort === S.statsEmpSort));
-
-  const prev = prevPeriod(S.statsScope);
-  const prevRows = prev ? rowsInRange(prev.from, prev.to) : null;
-  const deltaPctOf = (arr, fn) => {
-    if (!prevRows) return null;
-    const c = arr.reduce((s, r) => s + fn(r), 0);
-    const p = prevRows.reduce((s, r) => s + fn(r), 0);
-    return deltaPct(c, p);
-  };
-  const dCount = deltaPctOf(rows, () => 1);
-  const dMinutes = deltaPctOf(rows, (r) => D.minutesOf(r.m));
-
-  if (isMine) {
-    const totalMin = mine.reduce((s, r) => s + D.minutesOf(r.m), 0);
-    const countries = new Set(mine.map((r) => regionOf(r.m.country)).filter((k) => k && k !== '其他')).size;
-    const parts = mine.reduce((s, r) => s + (r.m.employeeIds || []).length, 0);
-    $('mineSummary').innerHTML = [
-      card(mine.length, t('statMeetings'), 'amber', dCount),
-      card(fmtHours(totalMin), t('statHours'), 'amber', dMinutes),
-      card(parts, t('statParticipants'), 'amber'),
-      card(countries, t('statCountries'), 'amber'),
-      card(mine.length ? fmtHours(totalMin / mine.length) : '0', t('statAvgDuration'), 'amber')
+    $('mineKpiGrid').innerHTML = [
+      kpiCardHtml(t('mineMeetingsCount'), joined.length, { valueCls: 'accent', iconName: 'calendar', iconCls: 'emerald' }),
+      kpiCardHtml(t('mineOntimeCount'), ontime, { iconName: 'checkCircle', iconCls: 'blue' }),
+      kpiCardHtml(t('mineLateCount'), late, { valueCls: late > 0 ? 'amber' : '', iconName: 'clock', iconCls: 'amber' }),
+      kpiCardHtml(t('mineMinutesReady'), minutesReady, { iconName: 'file' })
     ].join('');
-    renderBars($('mineCountryBars'), aggBy(mine, (r) => regionOf(r.m.country)), (k) => countryColor(k));
-    renderBars($('mineTypeBars'), aggBy(mine, (r) => r.m.type || '-'), () => '#1F5C4D');
-    renderTrend($('mineTrendChart'), mine);
-    return;
-  }
 
-  // 团队视图
-  const totalMin = rows.reduce((s, r) => s + D.minutesOf(r.m), 0);
-  const countries = new Set(rows.map((r) => regionOf(r.m.country)).filter((k) => k && k !== '其他')).size;
-  const parts = rows.reduce((s, r) => s + (r.m.employeeIds || []).length, 0);
-  $('statCards').innerHTML = [
-    card(rows.length, t('statMeetings'), 'primary', dCount),
-    card(fmtHours(totalMin), t('statHours'), 'primary', dMinutes),
-    card(parts, t('statParticipants'), 'primary'),
-    card(countries, t('statCountries'), 'primary'),
-    card(rows.length ? fmtHours(totalMin / rows.length) : '0', t('statAvgDuration'), 'primary')
-  ].join('');
-  renderBars($('countryBars'), aggBy(rows, (r) => regionOf(r.m.country)), (k) => countryColor(k));
-  renderBars($('typeBars'), aggBy(rows, (r) => r.m.type || '-'), () => '#1F5C4D');
-  renderEmployeeStats(rows);
-  renderTrend($('trendChart'), rows);
-}
-
-function card(num, label, color, delta) {
-  const c = color === 'amber' ? 'var(--amber)' : 'var(--primary)';
-  const badge = delta == null ? '' : `<span class="delta ${delta >= 0 ? 'up' : 'down'}">${delta >= 0 ? '↑' : '↓'}${Math.abs(delta)}%</span>`;
-  return `<div class="stat-card"><div class="num" style="color:${c}">${num}${badge}</div><div class="label">${esc(label)}</div></div>`;
-}
-
-/* ---------------- 成员管理 ---------------- */
-function renderMembers() {
-  const tb = $('memberTbody');
-  const activeUsers = S.users.filter((u) => u.active);
-  const boundUsers = activeUsers.filter((u) => u.wecomUserId);
-  const wecomEnabled = !!(S.wecom && S.wecom.enabled);
-  const status = $('wecomMemberStatus');
-  status.classList.toggle('is-enabled', wecomEnabled);
-  status.textContent = wecomEnabled
-    ? `${t('wecomEnabled')} · ${t('wecomBoundSummary')} ${boundUsers.length}/${activeUsers.length} · ${t('wecomBindingHint')}`
-    : `${t('wecomNotConfigured')} · ${t('wecomBindingHint')}`;
-  tb.innerHTML = '';
-  if (!S.users.length) return;
-  S.users.forEach((u) => {
-    const cnt = S.meetings.filter((m) => m.employeeIds.includes(u.id)).length;
-    const offCnt = (u.offDays || []).length;
-    const tr = document.createElement('tr');
-    tr.innerHTML = `
-      <td data-label="${t('name')}"><b>${esc(u.name)}</b>${!u.active ? `<span class="cell-sub"> (${t('inactive')})</span>` : ''}${offCnt ? `<span class="tag tag-status st-cancelled" style="margin-left:6px">${t('offDays')} ${offCnt}</span>` : ''}</td>
-      <td data-label="${t('englishName')}">${esc(u.nameEn || '-')}</td>
-      <td data-label="${t('role')}"><span class="tag tag-type">${u.role === 'admin' ? t('roleAdmin') : t('roleMember')}</span></td>
-      <td data-label="${t('meetingCount')}">${cnt}</td>
-      <td data-label="${t('wecom')}">${u.wecomUserId ? `<span class="tag tag-country" style="background:#5B5EA6">${esc(u.wecomUserId)}</span> <span class="tag tag-status st-bound">${t('wecomBound')}</span>` : `<span class="tag tag-status st-unbound">${t('wecomUnbound')}</span>`}</td>
-      <td data-label="${t('email')}">${esc(u.email || '-')}</td>
-      <td data-label="${t('active')}"><label class="switch"><input type="checkbox" data-uid="${u.id}" ${u.active ? 'checked' : ''}><span class="slider"></span></label></td>
-      <td class="row-ops" data-label=""><button class="btn-link" data-edit="${u.id}">${t('edit')}</button> <button class="btn-link" data-resetpwd="${u.id}" style="color:var(--amber)">${t('resetPwd')}</button> <button class="btn-link" data-del="${u.id}" style="color:var(--danger)">${t('delete')}</button></td>`;
-    tb.appendChild(tr);
-    tr.querySelector('[data-edit]').onclick = () => openMemberModal(u.id);
-    tr.querySelector('[data-resetpwd]').onclick = async () => {
-      if (!confirm(t('resetPwdConfirm'))) return;
-      try {
-        await api('/api/auth/password', { method: 'PATCH', body: { userId: u.id } });
-        toast(t('resetPwdOk'));
-      } catch (e) { toast(e.message, 'error'); }
-    };
-    tr.querySelector('[data-del]').onclick = async () => {
-      if (!confirm(t('confirmDelete'))) return;
-      const clone = JSON.parse(JSON.stringify(u));
-      try {
-        await api('/api/users/' + u.id, { method: 'DELETE' });
-        toastWithAction(t('deletedUndo'), t('undo'), async () => {
-          try {
-            await api('/api/users', { method: 'POST', body: { name: clone.name, nameEn: clone.nameEn, wecomUserId: clone.wecomUserId, email: clone.email, role: clone.role, active: clone.active, offDays: clone.offDays } });
-            toast(t('saved'));
-          } catch (e2) { toast(e2.message, 'error'); }
-        });
-        await loadBootstrap();
-      } catch (e) { toast(e.message, 'error'); }
-    };
-    tr.querySelector('[data-uid]').onchange = async (ev) => {
-      try {
-        await api('/api/users/' + u.id, { method: 'PATCH', body: { active: ev.target.checked } });
-        await loadBootstrap();
-      } catch (e) { toast(e.message, 'error'); }
-    };
-  });
-}
-
-function renderAudit() {
-  const body = $('auditTbody');
-  const empty = $('auditEmpty');
-  if (!body || !empty) return;
-  body.innerHTML = '';
-  const logs = isAdmin() ? S.auditLogs : [];
-  empty.classList.toggle('hidden', logs.length > 0);
-  logs.forEach((entry) => {
-    const row = document.createElement('tr');
-    const when = new Date(entry.at);
-    row.innerHTML = `<td>${esc(Number.isNaN(when.getTime()) ? '-' : when.toLocaleString())}</td><td>${esc(entry.actorName || '-')}</td><td>${esc(entry.action || '-')}</td><td>${esc(entry.target || '-')}</td><td>${esc(entry.details || '-')}</td>`;
-    body.appendChild(row);
-  });
-}
-
-function renderWecomBindStatus() {
-  const button = $('wecomBindBtn');
-  const status = $('wecomBindStatus');
-  const enabled = !!(S.wecom && S.wecom.enabled);
-  const bound = !!(S.me && S.me.wecomUserId);
-  button.classList.toggle('hidden', !enabled || bound);
-  status.textContent = !enabled ? t('wecomNotConfigured') : (bound ? t('wecomAlreadyBound') : t('wecomBindHint'));
-}
-function openProfileModal() {
-  if (!S.me) return;
-  $('pfNameEn').value = S.me.nameEn || '';
-  $('pfEmail').value = S.me.email || '';
-  renderWecomBindStatus();
-  $('profileModal').classList.remove('hidden');
-}
-async function bindCurrentWecom() {
-  try {
-    const result = await api('/api/wecom/bind');
-    if (result.url) window.location.href = result.url;
-  } catch (e) { toast(e.message || t('wecomNotConfigured'), 'error'); }
-}
-
-async function saveProfile(ev) {
-  ev.preventDefault();
-  if (!S.me) return;
-  try {
-    await api('/api/users/' + S.me.id, {
-      method: 'PATCH',
-      body: { nameEn: $('pfNameEn').value.trim(), email: $('pfEmail').value.trim(), me: S.me.id }
-    });
-    $('profileModal').classList.add('hidden');
-    toast(t('saved'));
-    await loadBootstrap();
-    $('meName').textContent = myName(userOf(S.me.id));
-  } catch (e) { toast(e.message, 'error'); }
-}
-
-function openMemberModal(id) {
-  const u = id ? userOf(id) : null;
-  $('memberModalTitle').textContent = u ? t('edit') : t('addMember');
-  $('muId').value = u ? u.id : '';
-  $('muName').value = u ? u.name : '';
-  $('muNameEn').value = u ? (u.nameEn || '') : '';
-  $('muWecom').value = u ? (u.wecomUserId || '') : '';
-  $('muEmail').value = u ? (u.email || '') : '';
-  $('muRole').value = u ? u.role : 'member';
-  $('muActive').checked = u ? u.active : true;
-  S._offDays = u ? (Array.isArray(u.offDays) ? [...u.offDays] : []) : [];
-  renderOffChips();
-  $('memberModal').classList.remove('hidden');
-}
-
-function renderOffChips() {
-  const box = $('muOffChips');
-  box.innerHTML = '';
-  if (!S._offDays.length) {
-    box.innerHTML = `<span style="font-size:12px;color:var(--ink-3)">${t('offEmpty')}</span>`;
-    return;
-  }
-  S._offDays.sort();
-  S._offDays.forEach((d) => {
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = 'person-chip sel';
-    chip.textContent = d + ' ✕';
-    chip.onclick = () => {
-      S._offDays = S._offDays.filter((x) => x !== d);
-      renderOffChips();
-    };
-    box.appendChild(chip);
-  });
-}
-
-/* ---------------- 会议弹窗 ---------------- */
-function renderFormLists() {
-  fillCountryOptions($('mCountry'), S.dicts.countries, t('selectCountry'));
-  const tl = $('typeList');
-  tl.innerHTML = '';
-  S.dicts.types.forEach((v) => {
-    const o = document.createElement('option');
-    o.value = dataLabel('type', v);
-    tl.appendChild(o);
-  });
-}
-
-function renderEmployeeChips() {
-  const box = $('mEmployees');
-  box.innerHTML = '';
-  (S._selEmps || []).forEach((uid) => {
-    if (isDemoEmpId(uid)) return;
-    const u = userOf(uid);
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = 'person-chip sel' + (u ? '' : ' unknown');
-    chip.textContent = u ? myName(u) : t('unknownMember');
-    chip.title = u ? '' : String(uid);
-    chip.onclick = () => {
-      const set = S._selEmps;
-      const i = set.indexOf(uid);
-      if (i >= 0) set.splice(i, 1);
-      renderEmployeeChips();
-      checkConflicts();
-    };
-    box.appendChild(chip);
-  });
-  demoEmpIds().forEach((id) => {
-    const demoUser = orgDemoUser(id.slice('demo:'.length));
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = 'person-chip sel demo';
-    chip.textContent = demoUser ? demoUser.name : id;
-    chip.title = t('wecomDemoBadge');
-    chip.onclick = () => {
-      const set = S._selEmps;
-      const i = set.indexOf(id);
-      if (i >= 0) set.splice(i, 1);
-      renderEmployeeChips();
-      checkConflicts();
-    };
-    box.appendChild(chip);
-  });
-}
-
-function recentParticipants() {
-  const cutoff = new Date();
-  cutoff.setDate(cutoff.getDate() - 90);
-  const cutoffISO = isoDate(cutoff);
-  const lastByUser = new Map();
-  const recent = S.meetings
-    .filter((m) => m.status !== 'cancelled' && m.date >= cutoffISO)
-    .slice()
-    .sort((a, b) => {
-      const aDate = String(a.date || '');
-      const bDate = String(b.date || '');
-      return aDate === bDate ? String(a.start || '').localeCompare(String(b.start || '')) : aDate.localeCompare(bDate);
-    });
-  for (const m of recent) {
-    for (const id of (m.employeeIds || [])) lastByUser.set(id, m.date);
-  }
-  return activeUsers()
-    .filter((u) => lastByUser.has(u.id))
-    .sort((a, b) => {
-      const byDate = String(lastByUser.get(b.id) || '').localeCompare(String(lastByUser.get(a.id) || ''));
-      if (byDate !== 0) return byDate;
-      return String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hans-CN');
-    });
-}
-
-function renderRecentParticipants() {
-  const box = $('recentParticipantsChips');
-  const toggle = $('recentParticipantsToggle');
-  const isOpen = !$('recentParticipantsBox').classList.contains('hidden');
-  const all = recentParticipants();
-  const users = all.slice(0, 10);
-  toggle.textContent = `${t('recentParticipants')} (${all.length}) ${isOpen ? '▾' : '▸'}`;
-  box.innerHTML = '';
-  if (!users.length) {
-    box.innerHTML = `<div class="empty">${esc(t('recentParticipantsNone'))}</div>`;
-    return;
-  }
-  users.forEach((u) => {
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = 'person-chip' + (S._selEmps && S._selEmps.includes(u.id) ? ' sel' : '');
-    chip.textContent = myName(u);
-    chip.onclick = () => {
-      const set = S._selEmps;
-      const i = set.indexOf(u.id);
-      if (i >= 0) set.splice(i, 1); else set.push(u.id);
-      renderEmployeeChips();
-      renderRecentParticipants();
-      checkConflicts();
-    };
-    box.appendChild(chip);
-  });
-}
-
-function checkConflicts() {
-  const box = $('conflictBox');
-  const id = $('mId').value;
-  const date = $('mDate').value;
-  const start = $('mStart').value;
-  const end = $('mEnd').value;
-  const emps = S._selEmps || [];
-  const parts = [];
-  if (!date || !start || !end || !emps.length) { box.classList.add('hidden'); box.innerHTML = ''; return; }
-  // 时间冲突
-  const conflicts = new Set();
-  S.meetings.forEach((m) => {
-    if (m.id === id) return;
-    if (statusOf(m) === 'cancelled') return;
-    if (!D.occursOn(m, date)) return;
-    const s = D.toMin(m.start), e = D.toMin(m.end), a = D.toMin(start), b = D.toMin(end);
-    if (a < e && b > s) {
-      m.employeeIds.forEach((uid) => { if (emps.includes(uid)) conflicts.add(uid); });
+    const tbody = $('mineTbody');
+    if (!mine.length) {
+      tbody.innerHTML = '';
+      $('mineEmpty').classList.remove('hidden');
+      $('mineEmpty').innerHTML = emptyStateHtml(t('mineEmpty'));
+      return;
     }
-  });
-  // 员工不可用
-  const offUsers = emps.map((uid) => userOf(uid)).filter((u) => u && (u.offDays || []).includes(date));
-  if (conflicts.size) {
-    const names = Array.from(conflicts).map((uid) => { const u = userOf(uid); return u ? myName(u) : ''; }).filter(Boolean).join('、');
-    parts.push(`<b>${t('conflictTitle')}</b>${t('conflictMsg')} ${esc(names)}`);
+    $('mineEmpty').classList.add('hidden');
+    tbody.innerHTML = mine.map((m) => {
+      const rec = m.myCheckin;
+      const stHtml = rec ? recordStatusPill(rec.status) : recordStatusPill('absent');
+      const minHtml = (m.stats && m.stats.minutesUploaded)
+        ? `<span class="pill pill-ok">${esc(t('minutesUploaded'))}</span>`
+        : `<span class="pill pill-muted">${esc(t('minutesPending'))}</span>`;
+      return `
+        <tr>
+          <td><strong>${esc(m.title)}</strong>${m.location ? `<div class="muted" style="font-size:12px">${esc(m.location)}</div>` : ''}</td>
+          <td class="mono">${esc(m.date)} ${esc(m.startTime)}–${esc(m.endTime)}</td>
+          <td>${stHtml}</td>
+          <td class="mono">${rec ? esc(formatDateTime(rec.checkedAt)) : '-'}</td>
+          <td>${minHtml}</td>
+          <td style="text-align:right;white-space:nowrap">
+            <button type="button" class="btn btn-ghost btn-sm" data-open-minutes="${esc(m.id)}">${esc(t('viewMinutes'))}</button>
+            <button type="button" class="btn btn-soft btn-sm" data-open-detail="${esc(m.id)}">${esc(t('viewDetail'))}</button>
+          </td>
+        </tr>
+      `;
+    }).join('');
   }
-  if (offUsers.length) {
-    parts.push(`<b>${t('unavailTitle')}</b>${t('unavailMsg')} ${esc(offUsers.map((u) => myName(u)).join('、'))}`);
+
+  /* ------------------------------ Tab 3: 统计报表 ------------------------------ */
+
+  function meetingsInScope(scope) {
+    if (scope === 'all') return state.meetings;
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = now.getMonth() + 1;
+    let start = '0000-00-00';
+    if (scope === 'month') start = `${y}-${String(m).padStart(2, '0')}-01`;
+    else if (scope === '3m') {
+      const d = new Date(now.getTime() - 90 * 86400000);
+      start = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    } else if (scope === 'year') start = `${y}-01-01`;
+    return state.meetings.filter((x) => x.date >= start);
   }
-  if (!parts.length) { box.classList.add('hidden'); box.innerHTML = ''; return; }
-  box.innerHTML = parts.join('<br>');
-  box.classList.remove('hidden');
-}
 
-/* ---------------- 企业微信组织架构选择 ---------------- */
-let _wecomOrg = null;          // { tree, users, rootId }
-let _wecomOrgSel = new Set();  // 已选 userid
-let _wecomOrgExpanded = new Set(['root']);
+  function renderStatsTab() {
+    const list = sortedMeetings(meetingsInScope(state.statsScope));
+    const totalMeetings = list.length;
+    const totalAttend = list.reduce((s, m) => s + ((m.stats && m.stats.presentCount) || 0), 0);
+    const rateList = list.map((m) => m.stats && m.stats.attendanceRate).filter((v) => typeof v === 'number');
+    const avgAttendRate = rateList.length ? Math.round(rateList.reduce((a, b) => a + b, 0) / rateList.length) + '%' : '-';
+    const ontimeSum = list.reduce((s, m) => s + ((m.stats && m.stats.ontimeCount) || 0), 0);
+    const lateSum = list.reduce((s, m) => s + ((m.stats && m.stats.lateCount) || 0), 0);
+    const avgOntimeRate = (ontimeSum + lateSum) > 0 ? Math.round((ontimeSum / (ontimeSum + lateSum)) * 100) + '%' : '-';
+    const minDone = list.filter((m) => m.stats && m.stats.minutesUploaded).length;
+    const minRate = totalMeetings > 0 ? Math.round((minDone / totalMeetings) * 100) + '%' : '-';
 
-// 本地预览用示例组织架构：仅在 ?wecomDemo=1 且未配置企微时启用，不会建号或发送
-const WECOM_DEMO_TREE = [
-  {
-    id: 2, name: '市场部', order: 1, users: [
-      { userid: 'demo_mk1', name: '张三' },
-      { userid: 'demo_mk2', name: '李四' }
-    ],
-    children: [
-      { id: 4, name: '策划组', order: 1, users: [{ userid: 'demo_pl1', name: '王五' }], children: [] },
-      { id: 5, name: '渠道组', order: 2, users: [{ userid: 'demo_qd1', name: '赵六' }], children: [] }
-    ]
-  },
-  {
-    id: 3, name: '研发部', order: 2, users: [{ userid: 'demo_rd1', name: '孙七' }],
-    children: [
-      { id: 6, name: '后端组', order: 1, users: [{ userid: 'demo_hd1', name: '周八' }], children: [] }
-    ]
-  }
-];
+    $('statsKpiGrid').innerHTML = [
+      kpiCardHtml(t('statTotalMeetings'), totalMeetings, { iconName: 'calendar', iconCls: 'blue' }),
+      kpiCardHtml(t('statTotalAttend'), totalAttend, { valueCls: 'accent', iconName: 'users', iconCls: 'emerald' }),
+      kpiCardHtml(`${t('statAvgAttendRate')} / ${t('statAvgOntimeRate')}`, `${avgAttendRate} / ${avgOntimeRate}`, { iconName: 'checkCircle' }),
+      kpiCardHtml(t('statMinutesRate'), minRate, { valueCls: 'amber', iconName: 'file', iconCls: 'amber' })
+    ].join('');
 
-function demoOrgTree() {
-  if (S.lang !== 'en') return WECOM_DEMO_TREE;
-  return [
-    {
-      id: 2, name: 'Marketing', order: 1, users: [
-        { userid: 'demo_mk1', name: 'Zhang San' },
-        { userid: 'demo_mk2', name: 'Li Si' }
-      ],
-      children: [
-        { id: 4, name: 'Planning', order: 1, users: [{ userid: 'demo_pl1', name: 'Wang Wu' }], children: [] },
-        { id: 5, name: 'Channels', order: 2, users: [{ userid: 'demo_qd1', name: 'Zhao Liu' }], children: [] }
-      ]
-    },
-    {
-      id: 3, name: 'R&D', order: 2, users: [{ userid: 'demo_rd1', name: 'Sun Qi' }],
-      children: [
-        { id: 6, name: 'Backend', order: 1, users: [{ userid: 'demo_hd1', name: 'Zhou Ba' }], children: [] }
-      ]
-    }
-  ];
-}
+    $('statsMeetingTbody').innerHTML = list.length
+      ? list.map((m) => {
+        const st = m.stats || {};
+        const att = st.expectedCount > 0
+          ? (st.presentCount !== st.expectedPresentCount
+            ? `${t('statPresent')} ${st.presentCount} (${st.expectedPresentCount}/${st.expectedCount} · ${st.attendanceRate}%)`
+            : `${st.expectedPresentCount}/${st.expectedCount} (${st.attendanceRate}%)`)
+          : `${st.presentCount}`;
+        return `
+          <tr>
+            <td><strong>${esc(m.title)}</strong></td>
+            <td class="mono">${esc(m.date)} ${esc(m.startTime)}–${esc(m.endTime)}</td>
+            <td class="tabular">${esc(att)}</td>
+            <td class="tabular">${st.lateCount || 0}</td>
+            <td>${st.minutesUploaded ? `<span class="pill pill-ok">${esc(t('minutesUploaded'))}</span>` : `<span class="pill pill-muted">${esc(t('minutesPending'))}</span>`}</td>
+            <td style="text-align:right"><a class="btn btn-ghost btn-sm" href="/api/meetings/${encodeURIComponent(m.id)}/export.csv?lang=${encodeURIComponent(getLang())}">${icon('download')}<span>${esc(t('exportCsv'))}</span></a></td>
+          </tr>
+        `;
+      }).join('')
+      : `<tr><td colspan="6" class="empty">${esc(t('emptyFiltered'))}</td></tr>`;
 
-// 真实企微部门名→英文名映射：英文界面显示英文，未配置的部门保留企微原名
-const DEPT_EN_MAP = {
-  '品牌申请部': 'Brand Application',
-  '总裁办': 'CEO Office',
-  '人事行政部': 'HR & Administration',
-  '市场部': 'Marketing',
-  '国际市场部': 'International Marketing',
-  '法律合规部': 'Legal & Compliance',
-  '品牌产品部': 'Brand & Product',
-  '渠道资源部': 'Channel Resources',
-  '申请服务部': 'Application Services',
-  '客户发展部': 'Client Development',
-  '河南分公司': 'Henan Branch',
-  'CSCA事业部': 'CSCA Business Unit',
-  '短期项目事业部': 'Short-term Project Division',
-  '国际医疗部': 'International Medical',
-  '研发部': 'R&D',
-  '策划组': 'Planning',
-  '渠道组': 'Channels',
-  '后端组': 'Backend'
-};
-
-function orgDeptName(node) {
-  return S.lang === 'en' ? (DEPT_EN_MAP[node.name] || node.name) : node.name;
-}
-
-function isWecomDemo() {
-  return new URLSearchParams(window.location.search).get('wecomDemo') === '1';
-}
-
-function orgDemoUser(userid) {
-  let found = null;
-  (function walk(nodes) {
-    for (const n of nodes) {
-      const hit = (n.users || []).find((u) => u.userid === userid);
-      if (hit) { found = hit; return; }
-      walk(n.children || []);
-    }
-  })(demoOrgTree());
-  return found;
-}
-
-function isDemoEmpId(id) { return typeof id === 'string' && id.startsWith('demo:'); }
-function demoEmpIds() { return (S._selEmps || []).filter(isDemoEmpId); }
-
-function orgAllUserids(node) {
-  const ids = (node.users || []).map((u) => u.userid);
-  (node.children || []).forEach((c) => ids.push(...orgAllUserids(c)));
-  return ids;
-}
-
-function orgDeptChecked(node) {
-  const ids = orgAllUserids(node);
-  return ids.length > 0 && ids.every((id) => _wecomOrgSel.has(id));
-}
-
-function orgDeptIndeterminate(node) {
-  const ids = orgAllUserids(node);
-  const picked = ids.filter((id) => _wecomOrgSel.has(id)).length;
-  return picked > 0 && picked < ids.length;
-}
-
-function orgToggleDept(node, checked) {
-  orgAllUserids(node).forEach((id) => {
-    if (checked) _wecomOrgSel.add(id); else _wecomOrgSel.delete(id);
-  });
-}
-
-function orgUserRow(user, depth) {
-  const row = document.createElement('div');
-  row.className = 'org-row org-user';
-  row.style.paddingLeft = (34 + depth * 20) + 'px';
-  const cb = document.createElement('input');
-  cb.type = 'checkbox';
-  cb.checked = _wecomOrgSel.has(user.userid);
-  cb.onchange = () => {
-    if (cb.checked) _wecomOrgSel.add(user.userid); else _wecomOrgSel.delete(user.userid);
-    renderOrgTree();
-  };
-  row.appendChild(cb);
-  const name = document.createElement('span');
-  name.className = 'org-name';
-  name.textContent = user.name || user.userid;
-  row.appendChild(name);
-  const boundInfo = (_wecomOrg && _wecomOrg.users || []).find((x) => x.userid === user.userid);
-  const isBound = boundInfo ? boundInfo.bound : !!user.bound;
-  if (!isBound) {
-    const badge = document.createElement('span');
-    badge.className = 'tag tag-status st-unbound';
-    badge.textContent = t('wecomOrgAuto');
-    row.appendChild(badge);
-  }
-  return row;
-}
-
-function orgDeptRow(node, depth) {
-  const row = document.createElement('div');
-  row.className = 'org-row org-dept';
-  row.style.paddingLeft = (12 + depth * 20) + 'px';
-  const key = String(node.id);
-  const expanded = _wecomOrgExpanded.has(key);
-  const hasChildren = !!(node.children && node.children.length);
-  const hasMembers = !!(node.users && node.users.length);
-  const expandable = hasChildren || hasMembers;
-  const caret = document.createElement('span');
-  caret.className = 'org-caret';
-  caret.textContent = expandable ? (expanded ? '▾' : '▸') : '';
-  row.appendChild(caret);
-  const cb = document.createElement('input');
-  cb.type = 'checkbox';
-  cb.checked = orgDeptChecked(node);
-  cb.indeterminate = orgDeptIndeterminate(node);
-  cb.onchange = () => {
-    orgToggleDept(node, cb.checked);
-    renderOrgTree();
-  };
-  row.appendChild(cb);
-  const name = document.createElement('span');
-  name.className = 'org-name';
-  name.textContent = orgDeptName(node);
-  name.title = node.name;
-  row.appendChild(name);
-  const count = document.createElement('span');
-  count.className = 'org-count';
-  count.textContent = orgAllUserids(node).length;
-  row.appendChild(count);
-  if (expandable) {
-    row.onclick = (ev) => {
-      if (ev.target !== cb) {
-        if (_wecomOrgExpanded.has(key)) _wecomOrgExpanded.delete(key); else _wecomOrgExpanded.add(key);
-        renderOrgTree();
+    const perUser = new Map();
+    for (const u of state.users) perUser.set(u.id, { user: u, joined: 0, ontime: 0, late: 0, absent: 0 });
+    for (const m of list) {
+      const st = m.stats || {};
+      for (const r of (m.checkins || [])) {
+        if (!r.userId || !perUser.has(r.userId) || r.status === 'leave') continue;
+        const row = perUser.get(r.userId);
+        row.joined += 1;
+        if (r.status === 'ontime') row.ontime += 1;
+        else if (r.status === 'late') row.late += 1;
       }
-    };
-  }
-  return row;
-}
-
-function orgNodeFragment(node, depth) {
-  const frag = document.createDocumentFragment();
-  frag.appendChild(orgDeptRow(node, depth));
-  const key = String(node.id);
-  if (_wecomOrgExpanded.has(key)) {
-    (node.children || []).forEach((c) => frag.appendChild(orgNodeFragment(c, depth + 1)));
-    (node.users || []).forEach((u) => frag.appendChild(orgUserRow(u, depth + 1)));
-  }
-  return frag;
-}
-
-function renderOrgTree() {
-  const box = $('wecomOrgTree');
-  box.innerHTML = '';
-  if (!_wecomOrg) {
-    box.innerHTML = `<div class="empty">${esc(t('wecomOrgLoading'))}</div>`;
-    return;
-  }
-  if (!_wecomOrg.tree || !_wecomOrg.tree.length) {
-    box.innerHTML = `<div class="empty">${esc(t('wecomOrgEmpty'))}</div>`;
-    return;
-  }
-  const virtualRoot = { id: 'root', name: t('allCompany'), children: _wecomOrg.tree, users: _wecomOrg.rootUsers || [] };
-  box.appendChild(orgNodeFragment(virtualRoot, 0));
-  const demo = isWecomDemo() && !(S.wecom && S.wecom.enabled);
-  $('wecomOrgHint').textContent = (demo ? `${t('wecomDemoBadge')} · ` : '') + `${t('wecomOrgHint')} · ${t('wecomOrgSelected')} ${_wecomOrgSel.size}`;
-}
-
-async function openWecomOrgPicker() {
-  try {
-    $('wecomOrgModal').classList.remove('hidden');
-    if (!_wecomOrg) {
-      if (isWecomDemo() && !(S.wecom && S.wecom.enabled)) {
-        _wecomOrg = { tree: demoOrgTree(), users: [], rootId: 'demo' };
-      } else {
-        renderOrgTree();
-        const data = await api('/api/wecom/org');
-        _wecomOrg = data;
+      for (const absId of (st.absentUserIds || [])) {
+        if (perUser.has(absId)) perUser.get(absId).absent += 1;
       }
     }
-    renderOrgTree();
-  } catch (e) {
-    $('wecomOrgModal').classList.add('hidden');
-    toast(e.message || t('wecomOrgLoadFailed'), 'error');
-  }
-}
+    const rows = [...perUser.values()]
+      .filter((x) => x.joined > 0 || x.absent > 0)
+      .sort((a, b) => b.joined - a.joined || b.late - a.late);
 
-async function confirmWecomOrgSelection() {
-  const userids = Array.from(_wecomOrgSel);
-  if (!userids.length) { toast(t('wecomOrgNoSelection'), 'error'); return; }
-  if (isWecomDemo() && !(S.wecom && S.wecom.enabled)) {
-    const demoIds = userids.map((id) => 'demo:' + id);
-    S._selEmps = Array.from(new Set([...(S._selEmps || []), ...demoIds]));
-    $('wecomOrgModal').classList.add('hidden');
-    _wecomOrgSel.clear();
-    renderEmployeeChips();
-    checkConflicts();
-    toast(`${t('wecomDemoBadge')}: ${t('wecomOrgSelected')} ${userids.length}`);
-    return;
+    $('statsMemberTbody').innerHTML = rows.length
+      ? rows.map((x) => `
+        <tr>
+          <td><span class="person-cell">${avatarHtml(x.user.name, 'avatar-sm')}<strong>${esc(shortUserName(x.user))}</strong></span></td>
+          <td>${esc(x.user.department || '-')}</td>
+          <td class="tabular"><strong>${x.joined}</strong></td>
+          <td class="tabular">${x.ontime}</td>
+          <td class="tabular">${x.late ? `<span class="pill pill-late">${x.late}</span>` : '0'}</td>
+          <td class="tabular">${x.absent ? `<span class="pill pill-absent">${x.absent}</span>` : '0'}</td>
+        </tr>
+      `).join('')
+      : `<tr><td colspan="6" class="empty">${esc(t('emptyFiltered'))}</td></tr>`;
   }
-  try {
-    const r = await api('/api/wecom/ensure-users', { method: 'POST', body: { userids } });
-    const localIds = r.users.map((u) => u.userId);
-    S._selEmps = Array.from(new Set([...(S._selEmps || []), ...localIds]));
-    $('wecomOrgModal').classList.add('hidden');
-    _wecomOrg = null;
-    _wecomOrgSel.clear();
-    renderEmployeeChips();
-    checkConflicts();
-    await loadBootstrap();
-    toast(t('wecomOrgAdded').replace('{n}', String(localIds.length)));
-  } catch (e) {
-    toast(e.message, 'error');
+
+  function exportSummaryCsv() {
+    const list = sortedMeetings(meetingsInScope(state.statsScope));
+    const isEn = getLang() === 'en';
+    const headers = isEn
+      ? ['Title', 'Date', 'Time', 'Room', 'Expected', 'Present', 'OnTime', 'Late', 'Absent', 'AttendanceRate', 'Minutes']
+      : ['会议名称', '日期', '时间', '地点', '应到', '实到', '准时', '迟到', '未到', '出勤率', '纪要状态'];
+    const escCell = (v) => {
+      let s = String(v == null ? '' : v);
+      if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+      if (/[",\r\n]/.test(s)) s = '"' + s.replace(/"/g, '""') + '"';
+      return s;
+    };
+    const rows = [headers, ...list.map((m) => {
+      const st = m.stats || {};
+      return [
+        m.title, m.date, `${m.startTime}-${m.endTime}`, m.location || '',
+        st.expectedCount || 0, st.presentCount || 0, st.ontimeCount || 0,
+        st.lateCount || 0, st.absentCount || 0,
+        st.attendanceRate != null ? st.attendanceRate + '%' : '-',
+        st.minutesUploaded ? t('minutesUploaded') : t('minutesPending')
+      ];
+    })];
+    const csv = '\uFEFF' + rows.map((r) => r.map(escCell).join(',')).join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `meetingsign-summary-${todayStr()}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
-}
 
-function openMeetingModal(id, presetDate) {
-  if (!S.me) { toast(S.lang === 'zh' ? '请先选择身份登录' : 'Please log in first', 'error'); return; }
-  const m = id ? S.meetings.find((x) => x.id === id) : null;
-  $('meetingModalTitle').textContent = m ? t('editMeeting') : t('newMeeting');
-  $('mId').value = m ? m.id : '';
-  $('mTitle').value = m ? m.title : '';
-  $('mCountry').value = m ? m.country : '';
-  $('mType').value = m ? dataLabel('type', m.type) : '';
-  $('mChannel').value = m ? (m.channel || '') : '';
-  $('mMeetingUrl').value = m ? (m.meetingUrl || '') : '';
-  $('mDate').value = m ? m.date : (presetDate || isoDate(new Date()));
-  $('mStart').value = m ? m.start : '15:00';
-  $('mEnd').value = m ? m.end : '16:00';
-  $('mRepeat').checked = m ? m.repeat === 'weekly' : false;
-  $('mNote').value = m ? (m.note || '') : '';
-  S._selEmps = m ? [...m.employeeIds] : (S.me ? [S.me.id] : []);
-  $('mDelete').classList.toggle('hidden', !m);
-  $('wecomOrgBtn').classList.toggle('hidden', !(isAdmin() && (S.wecom && S.wecom.enabled || isWecomDemo())));
-  $('recentParticipantsBox').classList.add('hidden');
-  renderEmployeeChips();
-  renderRecentParticipants();
-  checkConflicts();
-  updateTzHint();
-  $('meetingModal').classList.remove('hidden');
-  setTimeout(() => $('mTitle').focus(), 50);
-}
+  /* ------------------------------ Tab 4: 成员管理 ------------------------------ */
 
-async function saveMeeting(ev) {
-  ev.preventDefault();
-  const demoIds = demoEmpIds();
-  const body = {
-    title: $('mTitle').value.trim(),
-    country: $('mCountry').value.trim(),
-    type: dataValue('type', $('mType').value.trim()),
-    channel: $('mChannel').value.trim(),
-    meetingUrl: $('mMeetingUrl').value.trim(),
-    date: $('mDate').value,
-    start: $('mStart').value,
-    end: $('mEnd').value,
-    employeeIds: (S._selEmps || []).filter((id) => !isDemoEmpId(id)),
-    note: $('mNote').value.trim(),
-    repeat: $('mRepeat').checked ? 'weekly' : null,
-    createdBy: S.me ? S.me.id : ''
-  };
-  if (!body.title || !body.date || !body.start || !body.end) { toast(t('required'), 'error'); return; }
-  if (body.start >= body.end) { toast(t('invalidTime'), 'error'); return; }
-  const id = $('mId').value;
-  try {
-    if (id) {
-      await api('/api/meetings/' + id, { method: 'PATCH', body });
+  function renderMembersTab() {
+    $('memberTbody').innerHTML = state.users.map((u) => `
+      <tr>
+        <td><span class="person-cell">${avatarHtml(u.name, 'avatar-sm')}<strong>${esc(u.name)}</strong></span></td>
+        <td>${esc(u.nameEn || '-')}</td>
+        <td>${esc(u.department || '-')}</td>
+        <td><span class="pill ${u.role === 'admin' ? 'pill-open' : 'pill-muted'}">${esc(u.role === 'admin' ? t('roleAdmin') : t('roleMember'))}</span></td>
+        <td>${u.wecomUserId ? `<span class="pill pill-ok">${esc(u.wecomUserId)}</span>` : `<span class="muted">${esc(t('unbound'))}</span>`}</td>
+        <td><span class="pill ${u.active ? 'pill-ok' : 'pill-closed'}">${u.active ? t('mActive') : 'Off'}</span></td>
+        <td style="text-align:right;white-space:nowrap">
+          <button type="button" class="btn btn-ghost btn-sm" data-edit-member="${esc(u.id)}">${esc(t('edit'))}</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-reset-pwd="${esc(u.id)}">${esc(t('resetPwd'))}</button>
+          ${u.id !== state.me ? `<button type="button" class="btn btn-danger btn-sm" data-del-member="${esc(u.id)}">${esc(t('delete'))}</button>` : ''}
+        </td>
+      </tr>
+    `).join('');
+  }
+
+  /* ------------------------------ Tab 5: 操作审计 ------------------------------ */
+
+  function renderAuditTab() {
+    const tbody = $('auditTbody');
+    if (!state.auditLogs.length) {
+      tbody.innerHTML = '';
+      $('auditEmpty').classList.remove('hidden');
+      return;
+    }
+    $('auditEmpty').classList.add('hidden');
+    tbody.innerHTML = state.auditLogs.slice(0, 200).map((a) => `
+      <tr>
+        <td class="mono" style="white-space:nowrap">${esc(formatDateTime(a.at))}</td>
+        <td>${esc(a.actorName || '-')}</td>
+        <td class="mono">${esc(a.action)}</td>
+        <td class="mono">${esc(a.target || '-')}</td>
+        <td>${esc(a.details || '-')}</td>
+      </tr>
+    `).join('');
+  }
+
+  /* ------------------------------ 发起/编辑会议弹窗 ------------------------------ */
+
+  function renderMeetingFormChips() {
+    const activeUsers = state.users.filter((u) => u.active);
+    $('mExpectedChips').innerHTML = activeUsers.map((u) => `
+      <span class="chip ${state.formExpectedIds.has(u.id) ? 'selected' : ''}" data-toggle-expected="${esc(u.id)}">
+        ${esc(shortUserName(u))}${u.department ? ` · ${esc(u.department)}` : ''}
+      </span>
+    `).join('') || `<span class="muted">-</span>`;
+
+    $('mRecorderChips').innerHTML = activeUsers.map((u) => `
+      <span class="chip ${state.formRecorderIds.has(u.id) ? 'selected' : ''}" data-toggle-recorder="${esc(u.id)}">
+        ${esc(shortUserName(u))}
+      </span>
+    `).join('') || `<span class="muted">-</span>`;
+  }
+
+  function updateQrRefreshVisibility() {
+    $('mQrRefreshField').classList.toggle('hidden', $('mQrMode').value !== 'dynamic');
+  }
+
+  function openMeetingModal(meeting) {
+    const isEdit = !!meeting;
+    $('meetingModalTitle').textContent = t(isEdit ? 'editMeetingTitle' : 'createMeetingTitle');
+    $('mId').value = isEdit ? meeting.id : '';
+    $('mTitle').value = isEdit ? meeting.title : '';
+    $('mDate').value = isEdit ? meeting.date : todayStr();
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0');
+    const hhEnd = String(Math.min(23, now.getHours() + 1)).padStart(2, '0');
+    $('mStart').value = isEdit ? meeting.startTime : `${hh}:00`;
+    $('mEnd').value = isEdit ? meeting.endTime : `${hhEnd}:00`;
+    $('mLocation').value = isEdit ? (meeting.location || '') : '';
+    $('mHost').value = isEdit ? (meeting.hostName || '') : (state.user ? state.user.name : '');
+    $('mStatus').value = isEdit ? meeting.checkinStatus : 'open';
+    $('mQrMode').value = isEdit ? meeting.qrMode : (state.meta.defaultQrMode || 'dynamic');
+    $('mQrRefresh').value = isEdit ? meeting.qrRefreshSeconds : (state.meta.defaultQrRefreshSeconds || 60);
+    $('mLateGrace').value = isEdit ? meeting.lateGraceMinutes : (state.meta.defaultLateGraceMinutes || 10);
+    $('mAllowWalkIn').checked = isEdit ? meeting.allowWalkIn !== false : true;
+    $('mAgenda').value = isEdit ? (meeting.agenda || '') : '';
+
+    state.formExpectedIds = new Set(isEdit ? (meeting.expectedUserIds || []) : []);
+    state.formRecorderIds = new Set(isEdit ? (meeting.recorderIds || []) : []);
+    renderMeetingFormChips();
+    updateQrRefreshVisibility();
+    openModal('meetingModal');
+  }
+
+  /* ------------------------------ 会议详情、签到与纪要工作台 ------------------------------ */
+
+  function currentDetailMeeting() {
+    return state.meetings.find((m) => m.id === state.detailMeetingId) || null;
+  }
+
+  function openDetailModal(meetingId, tab = 'checkins') {
+    state.detailMeetingId = meetingId;
+    state.detailTab = tab;
+    state.detailRecordFilter = 'all';
+    state.minutesEditing = false;
+    openModal('detailModal');
+    renderDetailModal();
+  }
+
+  function renderDetailModal() {
+    const m = currentDetailMeeting();
+    if (!m) { closeModal('detailModal'); return; }
+    const st = m.stats || {};
+
+    const recordersText = (m.recorderIds || []).map(userName).join('、') || '-';
+    const toggleLabel = m.checkinStatus === 'open' ? t('closeCheckin') : (m.checkinStatus === 'closed' ? t('reopenCheckin') : t('startCheckin'));
+    const nextStatus = m.checkinStatus === 'open' ? 'closed' : 'open';
+
+    $('detailSummary').innerHTML = `
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          ${statusPill(m.checkinStatus)}
+          <span class="pill pill-muted">${icon(m.qrMode === 'dynamic' ? 'shield' : 'qr')}<span>${esc(m.qrMode === 'dynamic' ? t('qrModeTagDynamic', { n: m.qrRefreshSeconds }) : t('qrModeTagStatic'))}</span></span>
+          <span class="pill pill-muted">${icon('clock')}<span>${esc(t('graceLabel', { n: m.lateGraceMinutes }))}</span></span>
+        </div>
+        <div class="detail-title">${esc(m.title)}</div>
+        <div class="detail-meta-list">
+          <span class="meta-item">${icon('calendar')}<span class="tabular">${esc(m.date)} ${esc(m.startTime)}–${esc(m.endTime)}</span></span>
+          ${m.location ? `<span class="meta-item">${icon('pin')}<span>${esc(m.location)}</span></span>` : ''}
+          ${m.hostName ? `<span class="meta-item">${icon('mic')}<span>${esc(t('hostLabel'))}: ${esc(m.hostName)}</span></span>` : ''}
+          <span class="meta-item">${icon('user')}<span>${esc(t('organizerLabel'))}: ${esc(userName(m.organizerId))}</span></span>
+          <span class="meta-item">${icon('edit')}<span>${esc(t('recordersLabel'))}: ${esc(recordersText)}</span></span>
+        </div>
+      </div>
+      ${m.agenda ? `<div class="detail-agenda">${esc(m.agenda)}</div>` : ''}
+      <div class="detail-toolbar">
+        ${m.canManage ? `<a class="btn btn-primary btn-sm" href="/screen?id=${encodeURIComponent(m.id)}" target="_blank" rel="noopener">${icon('qr')}<span>${esc(t('openScreen'))}</span></a>` : ''}
+        ${m.canManage ? `<button type="button" class="btn ${m.checkinStatus === 'open' ? 'btn-amber' : 'btn-soft'} btn-sm" data-set-status="${esc(nextStatus)}">${esc(toggleLabel)}</button>` : ''}
+        <a class="btn btn-ghost btn-sm" href="/api/meetings/${encodeURIComponent(m.id)}/export.csv?lang=${encodeURIComponent(getLang())}">${icon('download')}<span>${esc(t('exportCsv'))}</span></a>
+        ${m.canManage ? `<button type="button" class="btn btn-ghost btn-sm" id="detailEditBtn">${icon('edit')}<span>${esc(t('edit'))}</span></button>` : ''}
+        ${m.canManage ? `<button type="button" class="btn btn-danger btn-sm" id="detailDeleteBtn">${icon('trash')}<span>${esc(t('delete'))}</span></button>` : ''}
+      </div>
+    `;
+
+    document.querySelectorAll('#detailTabSeg .seg-item').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.dtab === state.detailTab);
+    });
+    $('detailCheckinsPane').classList.toggle('hidden', state.detailTab !== 'checkins');
+    $('detailMinutesPane').classList.toggle('hidden', state.detailTab !== 'minutes');
+
+    const extra = [];
+    if (state.detailTab === 'checkins' && m.canManage) {
+      extra.push(`<button type="button" class="btn btn-soft btn-sm" id="openManualBtn">${icon('userPlus')}<span>${esc(t('manualCheckinBtn'))}</span></button>`);
+      if (state.wecomEnabled && st.absentCount > 0) {
+        extra.push(`<button type="button" class="btn btn-ghost btn-sm" data-wecom-notify="remind">${icon('bell')}<span>${esc(t('notifyAbsentBtn'))}</span></button>`);
+      }
+    }
+    if (state.detailTab === 'minutes' && m.canManage && state.wecomEnabled && st.minutesUploaded) {
+      extra.push(`<button type="button" class="btn btn-soft btn-sm" data-wecom-notify="minutes">${icon('send')}<span>${esc(t('notifyMinutesBtn'))}</span></button>`);
+    }
+    $('detailTabExtraActions').innerHTML = extra.join('');
+
+    if (state.detailTab === 'checkins') renderDetailCheckins(m);
+    else renderDetailMinutes(m);
+  }
+
+  function renderDetailCheckins(m) {
+    const st = m.stats || {};
+    $('detailMiniStats').innerHTML = `
+      <div class="mini-stat"><strong>${st.expectedCount > 0 ? st.expectedCount : '∞'}</strong><span>${esc(t('statExpected'))}</span></div>
+      <div class="mini-stat"><strong style="color:var(--primary)">${st.presentCount || 0}</strong><span>${esc(t('statPresent'))}</span></div>
+      <div class="mini-stat"><strong>${st.ontimeCount || 0}</strong><span>${esc(t('statOntime'))}</span></div>
+      <div class="mini-stat"><strong style="color:var(--amber)">${st.lateCount || 0}</strong><span>${esc(t('statLate'))}</span></div>
+      <div class="mini-stat"><strong style="color:var(--danger)">${st.absentCount || 0}</strong><span>${esc(t('statAbsent'))}</span></div>
+      <div class="mini-stat"><strong>${st.attendanceRate != null ? st.attendanceRate + '%' : '-'}</strong><span>${esc(t('statRate'))}</span></div>
+    `;
+
+    const absentBox = $('detailAbsentBox');
+    if (st.absentUsers && st.absentUsers.length) {
+      absentBox.classList.remove('hidden');
+      absentBox.innerHTML = `
+        <div style="font-size:12.5px;font-weight:700;color:var(--amber)">${esc(t('rec_absent'))} (${st.absentUsers.length})</div>
+        <div class="absent-list">
+          ${st.absentUsers.map((u) => `
+            <span class="absent-chip">
+              ${avatarHtml(u.name, 'avatar-sm')}
+              <strong>${esc(shortUserName(u))}</strong>
+              ${m.canManage ? `<button type="button" class="btn-link" data-quick-sign="${esc(u.id)}" data-quick-st="manual">${esc(t('quickSign'))}</button>` : ''}
+              ${m.canManage ? `<button type="button" class="btn-link" data-quick-sign="${esc(u.id)}" data-quick-st="leave">${esc(t('quickLeave'))}</button>` : ''}
+            </span>
+          `).join('')}
+        </div>
+      `;
     } else {
-      await api('/api/meetings', { method: 'POST', body });
+      absentBox.classList.add('hidden');
     }
-    $('meetingModal').classList.add('hidden');
-    toast(t('saved'));
-    if (demoIds.length) toast(`${t('wecomDemoBadge')}: ${demoIds.length} ${t('wecomOrgIgnoredOnSave')}`);
-    await loadBootstrap();
-  } catch (e) { toast(e.message, 'error'); }
-}
 
-/* ---------------- 会议详情 ---------------- */
-function openDetail(id, occurrenceDate) {
-  const m = S.meetings.find((x) => x.id === id);
-  if (!m) return;
-  S.detailId = id;
-  S.detailOcc = occurrenceDate || null;
-  const names = m.employeeIds.map((uid) => userOf(uid)).filter(Boolean).map((u) => myName(u)).join(', ');
-  const creator = userOf(m.createdBy);
-  const occDate = occurrenceDate || m.date;
-  const st = statusOf(m);
-  const skipped = m.repeat === 'weekly' && occurrenceDate && (m.skipDates || []).includes(occurrenceDate);
-  $('detailBody').innerHTML = `
-    <div class="detail-row"><span class="k">${t('meetingTitle')}</span><span class="v">${esc(m.title)} <span class="tag tag-status st-${st}">${t('st_' + st)}</span>${skipped ? ` <span class="tag tag-status st-cancelled">${t('occSkipped')}</span>` : ''}</span></div>
-    <div class="detail-row"><span class="k">${t('date')}</span><span class="v">${fmtDate(occDate)} ${fmtTimeRangeFull(m, occDate)}${m.repeat === 'weekly' ? ' · ' + t('repeatBadge') : ''}</span></div>
-    <div class="detail-row"><span class="k">${t('country')}</span><span class="v"><span class="tag tag-country detail-country" style="background:${countryColor(m.country)}">${esc(dataLabel('market', m.country || '-'))}</span></span></div>
-    <div class="detail-row"><span class="k">${t('meetingType')}</span><span class="v">${esc(dataLabel('type', m.type || '-'))}</span></div>
-    <div class="detail-row"><span class="k">${t('employees')}</span><span class="v">${esc(names) || '-'}</span></div>
-    <div class="detail-row"><span class="k">${t('channel')}</span><span class="v">${esc(m.channel || '-')}</span></div>
-    ${m.meetingUrl ? `<div class="detail-row"><span class="k">${t('meetingLink')}</span><span class="v"><a href="${esc(m.meetingUrl)}" target="_blank" rel="noopener noreferrer">${t('openMeeting')}</a></span></div>` : ''}
-    <div class="detail-row"><span class="k">${t('note')}</span><span class="v">${esc(m.note || '-')}</span></div>
-    ${creator ? `<div class="detail-row"><span class="k">${t('createdBy')}</span><span class="v">${esc(myName(creator))}</span></div>` : ''}`;
+    const records = m.checkins || [];
+    const presentRecs = records.filter((r) => r.status !== 'leave');
+    const lateRecs = records.filter((r) => r.status === 'late');
+    const leaveRecs = records.filter((r) => r.status === 'leave');
+    const extraRecs = records.filter((r) => r.kind === 'walkin' || r.kind === 'guest');
 
-  // 状态操作按钮
-  const act = $('detailActions');
-  act.innerHTML = '';
-  const mkBtn = (label, cls, fn) => {
-    const b = document.createElement('button');
-    b.className = 'btn btn-sm ' + cls;
-    b.textContent = label;
-    b.onclick = fn;
-    return b;
-  };
-  if (st !== 'cancelled') act.appendChild(mkBtn(t('markCancelled'), 'btn-danger', () => setMeetingStatus('cancelled')));
-  if (st !== 'done') act.appendChild(mkBtn(t('markDone'), 'btn-primary', () => setMeetingStatus('done')));
-  if (st !== 'planned') act.appendChild(mkBtn(t('restorePlan'), 'btn-ghost', () => setMeetingStatus('planned')));
-  if (m.repeat === 'weekly' && occurrenceDate) {
-    act.appendChild(mkBtn(skipped ? t('restoreOccurrence') : t('skipOccurrence'), 'btn-ghost', () => toggleSkipOccurrence(occDate)));
+    const filters = [
+      { key: 'all', label: t('filterRecAll', { n: records.length }) },
+      { key: 'present', label: t('filterRecPresent', { n: presentRecs.length }) },
+      { key: 'late', label: t('filterRecLate', { n: lateRecs.length }) },
+      { key: 'leave', label: t('filterRecLeave', { n: leaveRecs.length }) },
+      { key: 'extra', label: t('filterRecExtra', { n: extraRecs.length }) }
+    ];
+    $('detailRecordFilter').innerHTML = filters.map((f) => `
+      <button type="button" class="sub-pill-btn ${state.detailRecordFilter === f.key ? 'active' : ''}" data-rec-filter="${f.key}">${esc(f.label)}</button>
+    `).join('');
+
+    let shown = records;
+    if (state.detailRecordFilter === 'present') shown = presentRecs;
+    else if (state.detailRecordFilter === 'late') shown = lateRecs;
+    else if (state.detailRecordFilter === 'leave') shown = leaveRecs;
+    else if (state.detailRecordFilter === 'extra') shown = extraRecs;
+
+    const tbody = $('detailCheckinTbody');
+    const emptyEl = $('detailCheckinEmpty');
+    if (!shown.length) {
+      tbody.innerHTML = '';
+      emptyEl.classList.remove('hidden');
+      emptyEl.innerHTML = emptyStateHtml(t('noCheckinsYet'));
+      return;
+    }
+    emptyEl.classList.add('hidden');
+    tbody.innerHTML = shown.map((r) => {
+      const noteParts = [];
+      if (r.note) noteParts.push(r.note);
+      if (r.operatorName) noteParts.push(`by ${r.operatorName}`);
+      return `
+        <tr>
+          <td>
+            <span class="person-cell">
+              ${avatarHtml(r.name, 'avatar-sm')}
+              <span><strong>${esc(r.name)}</strong>${r.nameEn ? `<div class="muted" style="font-size:11.5px">${esc(r.nameEn)}</div>` : ''}</span>
+            </span>
+          </td>
+          <td>${esc(r.department || '-')}</td>
+          <td><span class="pill pill-muted">${esc(t('kind_' + r.kind))}</span></td>
+          <td>${recordStatusPill(r.status)}</td>
+          <td>${esc(t('method_' + r.method))}</td>
+          <td class="mono">${esc(formatTimeSec(r.checkedAt))}</td>
+          <td>${esc(noteParts.join(' · ') || '-')}</td>
+          <td style="text-align:right">
+            ${m.canManage ? `<button type="button" class="btn-link" style="color:var(--danger)" data-revoke-rec="${esc(r.id)}" data-revoke-name="${esc(r.name)}">${esc(t('revokeRecord'))}</button>` : ''}
+          </td>
+        </tr>
+      `;
+    }).join('');
   }
 
-  // RSVP 出席确认
-  const rsvp = $('detailRsvp');
-  if (!m.employeeIds || !m.employeeIds.length) {
-    rsvp.classList.add('hidden');
-    rsvp.innerHTML = '';
-  } else {
-    rsvp.classList.remove('hidden');
-    rsvp.innerHTML = `
-      <div class="rsvp-head"><h4>${t('rsvpTitle')}</h4><span class="rsvp-hint">${t('rsvpHint')}</span></div>
-      <div id="rsvpList"></div>
-      <div id="rsvpBtns" class="rsvp-btns"></div>`;
-    const list = $('rsvpList');
-    m.employeeIds.forEach((uid) => {
-      const u = userOf(uid);
-      if (!u) return;
-      const conf = (m.confirmations || {})[uid];
-      const stKey = conf === 'yes' ? 'yes' : conf === 'no' ? 'no' : 'none';
-      const label = conf === 'yes' ? t('attYes') : conf === 'no' ? t('attNo') : t('attNone');
-      const row = document.createElement('div');
-      row.className = 'rsvp-item';
-      row.innerHTML = `<span class="rsvp-name">${esc(myName(u))}</span><span class="rsvp-state ${stKey}">${label}</span>`;
-      list.appendChild(row);
-    });
-    const btns = $('rsvpBtns');
-    btns.innerHTML = '';
-    if (S.me && m.employeeIds.includes(S.me.id) && st !== 'cancelled') {
-      btns.appendChild(mkBtn(t('confirmAttend'), 'btn-primary', () => confirmMeeting('yes')));
-      btns.appendChild(mkBtn(t('confirmAbsent'), 'btn-ghost', () => confirmMeeting('no')));
+  function renderDetailMinutes(m) {
+    const min = m.minutes || { content: '', attachments: [] };
+    $('minutesUpdatedMeta').textContent = min.updatedAt
+      ? t('minutesUpdatedBy', { name: min.updatedByName || '-', time: formatDateTime(min.updatedAt) })
+      : '';
+
+    $('minutesEditToggleBtn').classList.toggle('hidden', !m.canManage || state.minutesEditing);
+    $('minutesReadonly').classList.toggle('hidden', state.minutesEditing);
+    $('minutesEditorWrap').classList.toggle('hidden', !state.minutesEditing);
+
+    if (state.minutesEditing) {
+      $('minutesTextarea').value = min.content || '';
+    } else {
+      $('minutesReadonly').textContent = (min.content && min.content.trim()) ? min.content : t('minutesEmptyText');
+      $('minutesReadonly').classList.toggle('muted', !(min.content && min.content.trim()));
+    }
+
+    $('minutesDropzone').classList.toggle('hidden', !m.canManage);
+    const files = min.attachments || [];
+    const listEl = $('minutesFileList');
+    const emptyEl = $('minutesFileEmpty');
+    if (!files.length) {
+      listEl.innerHTML = '';
+      emptyEl.classList.remove('hidden');
+    } else {
+      emptyEl.classList.add('hidden');
+      listEl.innerHTML = files.map((f) => {
+        const baseFileUrl = `/api/meetings/${encodeURIComponent(m.id)}/minutes/files/${encodeURIComponent(f.id)}`;
+        const badge = fileBadgeInfo(f.originalName);
+        return `
+          <div class="file-item">
+            <div class="file-left">
+              <span class="file-badge ${badge.cls}">${esc(badge.label)}</span>
+              <div class="file-meta">
+                <div class="file-name">${esc(f.originalName)}</div>
+                <div class="file-sub">${esc(formatFileSize(f.size))} · ${esc(f.uploadedByName || '-')} · ${esc(formatDateTime(f.uploadedAt))}</div>
+              </div>
+            </div>
+            <div class="file-actions">
+              ${canPreviewExt(f.originalName) ? `<a class="btn btn-soft btn-sm" href="${baseFileUrl}?inline=1" target="_blank" rel="noopener">${esc(t('preview'))}</a>` : ''}
+              <a class="btn btn-ghost btn-sm" href="${baseFileUrl}">${esc(t('download'))}</a>
+              ${m.canManage ? `<button type="button" class="btn btn-danger btn-sm" data-del-file="${esc(f.id)}" data-del-fname="${esc(f.originalName)}">${esc(t('delete'))}</button>` : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
     }
   }
-  $('detailModal').classList.remove('hidden');
-}
 
-async function cancelMeetingSeries(id) {
-  const m = S.meetings.find((item) => item.id === id);
-  if (!m || m.repeat !== 'weekly' || !confirm(t('cancelSeriesConfirm'))) return;
-  try {
-    await api(`/api/meetings/${id}/status`, { method: 'PATCH', body: { status: 'cancelled' } });
-    toast(t('saved'));
-    await loadBootstrap();
-  } catch (e) { toast(e.message, 'error'); }
-}
-
-async function setMeetingStatus(status) {
-  const id = S.detailId;
-  if (!id || !S.me) return;
-  try {
-    await api(`/api/meetings/${id}/status`, { method: 'PATCH', body: { status } });
-    toast(t('saved'));
-    await loadBootstrap();
-    openDetail(id, S.detailOcc);
-  } catch (e) { toast(e.message, 'error'); }
-}
-
-async function toggleSkipOccurrence(date) {
-  const id = S.detailId;
-  if (!id || !S.me || !date) return;
-  try {
-    await api(`/api/meetings/${id}/skip`, { method: 'PATCH', body: { date } });
-    toast(t('saved'));
-    await loadBootstrap();
-    openDetail(id, S.detailOcc);
-  } catch (e) { toast(e.message, 'error'); }
-}
-
-async function confirmMeeting(value) {
-  const id = S.detailId;
-  if (!id || !S.me) return;
-  try {
-    await api(`/api/meetings/${id}/confirm`, { method: 'PATCH', body: { value } });
-    toast(t('saved'));
-    await loadBootstrap();
-    openDetail(id, S.detailOcc);
-  } catch (e) { toast(e.message, 'error'); }
-}
-
-/* ---------------- 提醒面板 ---------------- */
-function upcomingMeetings() {
-  const now = new Date();
-  const list = [];
-  S.meetings.forEach((m) => {
-    if (!S.me || !m.employeeIds.includes(S.me.id)) return;
-    if (statusOf(m) === 'cancelled') return;
-    const occ = D.nextOccurrence(m, now);
-    if (occ) {
-      const diffMin = (occ.getTime() - now.getTime()) / 60000;
-      if (diffMin >= -60 && diffMin <= 60 * 24) {
-        list.push({ m, occ, diffMin: Math.round(diffMin) });
+  async function uploadMinuteFiles(fileList) {
+    const m = currentDetailMeeting();
+    if (!m || !m.canManage || !fileList || !fileList.length) return;
+    const dropText = $('minutesDropText');
+    for (const file of Array.from(fileList)) {
+      dropText.textContent = t('minutesUploading', { name: file.name });
+      try {
+        const res = await fetch(`/api/meetings/${encodeURIComponent(m.id)}/minutes/files`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-File-Name': encodeURIComponent(file.name)
+          },
+          body: file
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        toast(`${t('minutesUploadDone')}: ${file.name}`);
+      } catch (e) {
+        toast(`${file.name}: ${e.message}`, true);
       }
     }
-  });
-  return list.sort((a, b) => a.diffMin - b.diffMin);
-}
-
-function renderBell() {
-  const list = upcomingMeetings();
-  const recent = S.reminders.length;
-  const badge = $('bellCount');
-  const unread = S.unreadReminders || 0;
-  badge.classList.toggle('hidden', unread === 0);
-  badge.textContent = unread > 99 ? '99+' : unread;
-
-  const box = $('bellList');
-  box.innerHTML = '';
-  if (!S.me) { box.innerHTML = `<div class="popover-empty">${t('bellEmpty')}</div>`; return; }
-  const todayMs = list.filter((x) => x.diffMin > -120 && x.diffMin <= 60 * 18);
-  if (!todayMs.length && !recent) {
-    box.innerHTML = `<div class="popover-empty">${t('bellEmpty')}</div>`;
-    return;
+    dropText.textContent = t('minutesDropHint');
+    $('minutesFileInput').value = '';
+    await refreshData();
   }
-  todayMs.slice(0, 8).forEach((x) => {
-    const item = document.createElement('div');
-    item.className = 'remind-item';
-    const tstr = x.diffMin <= 0 ? t('remindAt') : `${x.diffMin}${S.lang === 'zh' ? '分钟后' : 'min'}`;
-    item.innerHTML = `
-      <div class="time">${localHM(isoDate(x.occ), x.m.start)}</div>
-      <div class="body">
-        <div class="title">${esc(x.m.title)} ${x.m.repeat === 'weekly' ? '· ' + t('repeatBadge') : ''}</div>
-        <div class="sub">${fmtDate(isoDate(x.occ))} · ${tstr} · ${esc(x.m.country || '')}</div>
-      </div>`;
-    item.onclick = () => { $('bellPanel').classList.add('hidden'); openDetail(x.m.id, isoDate(x.occ)); };
-    box.appendChild(item);
-  });
-  if (recent) {
-    const sep = document.createElement('div');
-    sep.className = 'remind-item';
-    sep.innerHTML = `<div class="sub" style="width:100%;color:var(--amber);font-weight:600">${t('remindNow')} (${recent})</div>`;
-    box.appendChild(sep);
+
+  /* ------------------------------ 人工补签/嘉宾弹窗 ------------------------------ */
+
+  function openManualModal() {
+    state.manualKind = 'member';
+    updateManualKindUi();
+    const activeUsers = state.users.filter((u) => u.active);
+    $('manUserId').innerHTML = activeUsers.map((u) => `<option value="${esc(u.id)}">${esc(shortUserName(u))}${u.department ? ` (${esc(u.department)})` : ''}</option>`).join('');
+    $('manGuestName').value = '';
+    $('manGuestDept').value = '';
+    $('manStatus').value = 'manual';
+    $('manNote').value = '';
+    openModal('manualModal');
   }
-}
 
-/* ---------------- 导出 / 备份 ---------------- */
-function downloadFile(name, content, mime) {
-  const blob = new Blob([content], { type: mime });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
-}
+  function updateManualKindUi() {
+    document.querySelectorAll('#manualKindSeg .seg-item').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.mkind === state.manualKind);
+    });
+    const isGuest = state.manualKind === 'guest';
+    $('manualMemberWrap').classList.toggle('hidden', isGuest);
+    $('manualGuestWrap').classList.toggle('hidden', !isGuest);
+    const leaveOpt = $('manStatus').querySelector('option[value="leave"]');
+    if (leaveOpt) leaveOpt.disabled = isGuest;
+    if (isGuest && $('manStatus').value === 'leave') $('manStatus').value = 'manual';
+  }
 
-function exportCSV() {
-  const rows = filteredMeetings();
-  const head = [t('date'), t('meetingTitle'), t('country'), t('meetingType'), t('employees'), t('channel'), t('meetingLink'), t('startTime'), t('endTime'), t('note'), t('filterStatus')];
-  const lines = [head.join(',')];
-  rows.forEach((m) => {
-    const names = m.employeeIds.map((uid) => userOf(uid)).filter(Boolean).map((u) => myName(u)).join('; ');
-    const csv = (s) => `"${String(s == null ? '' : s).replace(/"/g, '""')}"`;
-    lines.push([m.date, csv(m.title), csv(m.country), csv(m.type), csv(names), csv(m.channel), csv(m.meetingUrl), m.start, m.end, csv(m.note), csv(t('st_' + statusOf(m)))].join(','));
-  });
-  downloadFile(`meetings_${isoDate(new Date())}.csv`, '\ufeff' + lines.join('\r\n'), 'text/csv;charset=utf-8');
-}
+  /* ------------------------------ 企微组织架构树弹窗 ------------------------------ */
 
-function exportBackup() {
-  const data = {
-    version: 2, users: S.users, meetings: S.meetings,
-    dictionaries: S.dicts, meta: S.meta, exportedAt: new Date().toISOString()
-  };
-  downloadFile(`meetingboard_backup_${isoDate(new Date())}.json`, JSON.stringify(data, null, 2), 'application/json');
-}
-
-function importBackup() {
-  if (!isAdmin()) { toast(S.lang === 'zh' ? '仅管理员可导入备份' : 'Only admins can import backups', 'error'); return; }
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.accept = '.json';
-  input.onchange = async () => {
-    const file = input.files[0];
-    if (!file) return;
-    if (!confirm(t('importConfirm'))) return;
+  async function openWecomOrgModal(target) {
+    state.orgTarget = target;
+    state.orgSelected = new Set();
+    $('wecomOrgSearch').value = '';
+    $('wecomOrgTree').innerHTML = `<div class="empty">${esc(t('wecomOrgLoading'))}</div>`;
+    $('wecomOrgCount').textContent = t('wecomOrgSelected', { n: 0 });
+    openModal('wecomOrgModal');
     try {
-      const data = JSON.parse(await file.text());
-      if (!Array.isArray(data.users) || !Array.isArray(data.meetings)) throw new Error('bad');
-      await api('/api/import', { method: 'POST', body: { users: data.users, meetings: data.meetings, dictionaries: data.dictionaries, meta: data.meta } });
-      toast(t('importOk'));
-      await loadBootstrap();
+      state.orgData = await api('GET', '/api/wecom/org');
+      renderOrgTree();
     } catch (e) {
-      toast(t('importFail'), 'error');
+      $('wecomOrgTree').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
     }
-  };
-  input.click();
-}
+  }
 
-/* ---------------- 事件绑定 ---------------- */
-function bindEvents() {
+  function collectNodeUserIds(node) {
+    const ids = (node.users || []).map((u) => u.userid);
+    for (const c of (node.children || [])) ids.push(...collectNodeUserIds(c));
+    return [...new Set(ids)];
+  }
+
+  function renderOrgTree() {
+    const data = state.orgData;
+    const kw = $('wecomOrgSearch').value.trim().toLowerCase();
+    if (!data || ((!data.tree || !data.tree.length) && (!data.rootUsers || !data.rootUsers.length))) {
+      $('wecomOrgTree').innerHTML = `<div class="empty">${esc(t('wecomOrgEmpty'))}</div>`;
+      return;
+    }
+
+    function renderNode(node, isRoot) {
+      const directUsers = (node.users || []).filter((u) => !kw || u.name.toLowerCase().includes(kw) || u.userid.toLowerCase().includes(kw));
+      const childHtml = (node.children || []).map((c) => renderNode(c, false)).filter(Boolean).join('');
+      const deptMatch = !kw || node.name.toLowerCase().includes(kw);
+      if (!deptMatch && !directUsers.length && !childHtml) return '';
+      const allIds = collectNodeUserIds(node);
+      const allChecked = allIds.length > 0 && allIds.every((id) => state.orgSelected.has(id));
+      return `
+        <div class="org-node ${isRoot ? 'root' : ''}">
+          <div class="org-dept-head">
+            <input type="checkbox" data-org-dept="${esc(allIds.join(','))}" ${allChecked ? 'checked' : ''} ${allIds.length ? '' : 'disabled'}>
+            <span>${esc(node.name)} <span class="muted" style="font-weight:400">(${allIds.length})</span></span>
+          </div>
+          ${directUsers.length ? `
+            <div class="org-users">
+              ${directUsers.map((u) => `
+                <label class="org-user-item">
+                  <input type="checkbox" data-org-user="${esc(u.userid)}" ${state.orgSelected.has(u.userid) ? 'checked' : ''}>
+                  <span>${esc(u.name)}</span>
+                </label>
+              `).join('')}
+            </div>
+          ` : ''}
+          ${childHtml}
+        </div>
+      `;
+    }
+
+    const parts = [];
+    const rootUsers = (data.rootUsers || []).filter((u) => !kw || u.name.toLowerCase().includes(kw) || u.userid.toLowerCase().includes(kw));
+    if (rootUsers.length) {
+      parts.push(`<div class="org-users" style="padding-left:4px">${rootUsers.map((u) => `
+        <label class="org-user-item">
+          <input type="checkbox" data-org-user="${esc(u.userid)}" ${state.orgSelected.has(u.userid) ? 'checked' : ''}>
+          <span>${esc(u.name)}</span>
+        </label>
+      `).join('')}</div>`);
+    }
+    for (const n of (data.tree || [])) {
+      const h = renderNode(n, true);
+      if (h) parts.push(h);
+    }
+    $('wecomOrgTree').innerHTML = parts.join('') || `<div class="empty">${esc(t('wecomOrgEmpty'))}</div>`;
+    $('wecomOrgCount').textContent = t('wecomOrgSelected', { n: state.orgSelected.size });
+  }
+
+  /* ------------------------------ 全局事件委托 ------------------------------ */
+
+  document.addEventListener('click', (ev) => {
+    const langBtn = ev.target.closest('[data-setlang]');
+    if (langBtn) {
+      setLang(langBtn.dataset.setlang);
+      document.title = t('pageTitle');
+      applyI18n();
+      renderFilterSelects();
+      updateMeBadge();
+      renderAll();
+      if (!$('detailModal').classList.contains('hidden')) renderDetailModal();
+      return;
+    }
+
+    const closeBtn = ev.target.closest('[data-close]');
+    if (closeBtn) { closeModal(closeBtn.dataset.close); return; }
+
+    const navBtn = ev.target.closest('[data-tab]');
+    if (navBtn) { switchTab(navBtn.dataset.tab); return; }
+
+    const openDetail = ev.target.closest('[data-open-detail]');
+    if (openDetail) { openDetailModal(openDetail.dataset.openDetail, 'checkins'); return; }
+
+    const openMinutes = ev.target.closest('[data-open-minutes]');
+    if (openMinutes) { openDetailModal(openMinutes.dataset.openMinutes, 'minutes'); return; }
+
+    const expChip = ev.target.closest('[data-toggle-expected]');
+    if (expChip) {
+      const id = expChip.dataset.toggleExpected;
+      if (state.formExpectedIds.has(id)) state.formExpectedIds.delete(id);
+      else state.formExpectedIds.add(id);
+      renderMeetingFormChips();
+      return;
+    }
+    const recChip = ev.target.closest('[data-toggle-recorder]');
+    if (recChip) {
+      const id = recChip.dataset.toggleRecorder;
+      if (state.formRecorderIds.has(id)) state.formRecorderIds.delete(id);
+      else state.formRecorderIds.add(id);
+      renderMeetingFormChips();
+      return;
+    }
+
+    const statusBtn = ev.target.closest('[data-set-status]');
+    if (statusBtn) {
+      const m = currentDetailMeeting();
+      if (!m) return;
+      api('PATCH', `/api/meetings/${encodeURIComponent(m.id)}/status`, { checkinStatus: statusBtn.dataset.setStatus })
+        .then(() => { toast(t('saved')); return refreshData(); })
+        .catch((e) => toast(e.message, true));
+      return;
+    }
+
+    if (ev.target.closest('#detailEditBtn')) {
+      const m = currentDetailMeeting();
+      if (m) { closeModal('detailModal'); openMeetingModal(m); }
+      return;
+    }
+
+    if (ev.target.closest('#detailDeleteBtn')) {
+      const m = currentDetailMeeting();
+      if (!m || !confirm(t('deleteMeetingConfirm', { title: m.title }))) return;
+      api('DELETE', `/api/meetings/${encodeURIComponent(m.id)}`)
+        .then(() => { closeModal('detailModal'); toast(t('deleted')); return refreshData(); })
+        .catch((e) => toast(e.message, true));
+      return;
+    }
+
+    if (ev.target.closest('#openManualBtn')) { openManualModal(); return; }
+
+    const notifyBtn = ev.target.closest('[data-wecom-notify]');
+    if (notifyBtn) {
+      const m = currentDetailMeeting();
+      if (!m) return;
+      notifyBtn.disabled = true;
+      api('POST', `/api/meetings/${encodeURIComponent(m.id)}/notify`, { kind: notifyBtn.dataset.wecomNotify })
+        .then((r) => toast(t('notifySent', { n: r.sentCount || 0 })))
+        .catch((e) => toast(e.message, true))
+        .finally(() => { notifyBtn.disabled = false; });
+      return;
+    }
+
+    const recFilterBtn = ev.target.closest('[data-rec-filter]');
+    if (recFilterBtn) {
+      state.detailRecordFilter = recFilterBtn.dataset.recFilter;
+      renderDetailModal();
+      return;
+    }
+
+    const quickSign = ev.target.closest('[data-quick-sign]');
+    if (quickSign) {
+      const m = currentDetailMeeting();
+      if (!m) return;
+      api('POST', `/api/meetings/${encodeURIComponent(m.id)}/checkins/manual`, {
+        userId: quickSign.dataset.quickSign,
+        status: quickSign.dataset.quickSt
+      }).then(() => { toast(t('saved')); return refreshData(); })
+        .catch((e) => toast(e.message, true));
+      return;
+    }
+
+    const revokeBtn = ev.target.closest('[data-revoke-rec]');
+    if (revokeBtn) {
+      const m = currentDetailMeeting();
+      if (!m || !confirm(t('revokeConfirm', { name: revokeBtn.dataset.revokeName }))) return;
+      api('DELETE', `/api/meetings/${encodeURIComponent(m.id)}/checkins/${encodeURIComponent(revokeBtn.dataset.revokeRec)}`)
+        .then(() => { toast(t('deleted')); return refreshData(); })
+        .catch((e) => toast(e.message, true));
+      return;
+    }
+
+    const delFileBtn = ev.target.closest('[data-del-file]');
+    if (delFileBtn) {
+      const m = currentDetailMeeting();
+      if (!m || !confirm(t('minutesDeleteFileConfirm', { name: delFileBtn.dataset.delFname }))) return;
+      api('DELETE', `/api/meetings/${encodeURIComponent(m.id)}/minutes/files/${encodeURIComponent(delFileBtn.dataset.delFile)}`)
+        .then(() => { toast(t('deleted')); return refreshData(); })
+        .catch((e) => toast(e.message, true));
+      return;
+    }
+
+    const editMember = ev.target.closest('[data-edit-member]');
+    if (editMember) {
+      const u = state.users.find((x) => x.id === editMember.dataset.editMember);
+      if (!u) return;
+      $('memberModalTitle').textContent = t('editMember');
+      $('muId').value = u.id;
+      $('muName').value = u.name;
+      $('muNameEn').value = u.nameEn || '';
+      $('muDept').value = u.department || '';
+      $('muWecom').value = u.wecomUserId || '';
+      $('muRole').value = u.role;
+      $('muActive').checked = u.active !== false;
+      openModal('memberModal');
+      return;
+    }
+    const resetPwd = ev.target.closest('[data-reset-pwd]');
+    if (resetPwd) {
+      const u = state.users.find((x) => x.id === resetPwd.dataset.resetPwd);
+      if (!u || !confirm(t('confirmResetPwd', { name: u.name }))) return;
+      api('PATCH', '/api/auth/password', { userId: u.id })
+        .then(() => toast(t('pwdReset')))
+        .catch((e) => toast(e.message, true));
+      return;
+    }
+    const delMember = ev.target.closest('[data-del-member]');
+    if (delMember) {
+      const u = state.users.find((x) => x.id === delMember.dataset.delMember);
+      if (!u || !confirm(t('deleteMemberConfirm', { name: u.name }))) return;
+      api('DELETE', `/api/users/${encodeURIComponent(u.id)}`)
+        .then(() => { toast(t('deleted')); return refreshData(); })
+        .catch((e) => toast(e.message, true));
+      return;
+    }
+
+    if (!ev.target.closest('#backupPanel') && !ev.target.closest('#backupBtn')) {
+      $('backupPanel').classList.add('hidden');
+    }
+  });
+
   // 登录
-  $('loginForm').onsubmit = async (ev) => {
+  $('loginForm').addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const errEl = $('loginError');
-    errEl.classList.add('hidden');
-    const username = $('loginUsername').value.trim();
-    const password = $('loginPassword').value;
-    if (!username || !password) { errEl.textContent = t('required'); errEl.classList.remove('hidden'); return; }
+    $('loginError').classList.add('hidden');
     try {
-      const r = await api('/api/auth/login', { method: 'POST', body: { username, password } });
-      if (r.user) S.me = r.user;
-      await refreshData();
-      enterApp();
+      await api('POST', '/api/auth/login', {
+        username: $('loginUsername').value.trim(),
+        password: $('loginPassword').value
+      });
+      $('loginPassword').value = '';
+      await bootstrap();
     } catch (e) {
-      errEl.textContent = e.message === 'invalid credentials' ? t('loginError') : e.message;
-      errEl.classList.remove('hidden');
+      $('loginError').textContent = t('loginFailed');
+      $('loginError').classList.remove('hidden');
     }
-  };
-  $('pwdBtn').onclick = () => {
+  });
+
+  $('wecomLoginBtn').addEventListener('click', async () => {
+    try {
+      const r = await api('GET', '/api/wecom/auth?returnTo=%2F');
+      if (r.url) location.href = r.url;
+    } catch (e) { toast(e.message, true); }
+  });
+
+  $('wecomQrBtn').addEventListener('click', async () => {
+    try {
+      const r = await api('GET', '/api/wecom/qr?returnTo=%2F');
+      if (r.url) location.href = r.url;
+    } catch (e) { toast(e.message, true); }
+  });
+
+  $('logoutBtn').addEventListener('click', async () => {
+    await api('POST', '/api/auth/logout').catch(() => {});
+    if (state.sse) { state.sse.close(); state.sse = null; }
+    location.reload();
+  });
+
+  $('menuBtn').addEventListener('click', () => {
+    $('sidebar').classList.toggle('open');
+    $('sidebarBackdrop').classList.toggle('show');
+  });
+  $('sidebarBackdrop').addEventListener('click', closeSidebar);
+
+  // 状态分段筛选与工具条
+  $('statusFilterSeg').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-fstatus]');
+    if (!btn) return;
+    state.statusFilter = btn.dataset.fstatus;
+    renderFilterSelects();
+    renderMeetingsTab();
+  });
+  ['fMinutes', 'fFrom', 'fTo', 'fSearch'].forEach((id) => {
+    $(id).addEventListener('input', renderMeetingsTab);
+    $(id).addEventListener('change', renderMeetingsTab);
+  });
+  $('fReset').addEventListener('click', () => {
+    state.statusFilter = '';
+    $('fMinutes').value = '';
+    $('fFrom').value = '';
+    $('fTo').value = '';
+    $('fSearch').value = '';
+    renderFilterSelects();
+    renderMeetingsTab();
+  });
+
+  $('statsScope').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-scope]');
+    if (!btn) return;
+    state.statsScope = btn.dataset.scope;
+    $('statsScope').querySelectorAll('.seg-item').forEach((b) => b.classList.toggle('active', b === btn));
+    renderStatsTab();
+  });
+  $('exportStatsBtn').addEventListener('click', exportSummaryCsv);
+
+  // 会议表单
+  $('newMeetingBtn').addEventListener('click', () => openMeetingModal(null));
+  $('mQrMode').addEventListener('change', updateQrRefreshVisibility);
+  $('selAllExpected').addEventListener('click', () => {
+    state.formExpectedIds = new Set(state.users.filter((u) => u.active).map((u) => u.id));
+    renderMeetingFormChips();
+  });
+  $('selNoneExpected').addEventListener('click', () => {
+    state.formExpectedIds.clear();
+    renderMeetingFormChips();
+  });
+  $('selNoneRecorders').addEventListener('click', () => {
+    state.formRecorderIds.clear();
+    renderMeetingFormChips();
+  });
+  $('pickExpectedWecomBtn').addEventListener('click', () => openWecomOrgModal('expected'));
+
+  $('meetingForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const id = $('mId').value;
+    const payload = {
+      title: $('mTitle').value.trim(),
+      date: $('mDate').value,
+      startTime: $('mStart').value,
+      endTime: $('mEnd').value,
+      location: $('mLocation').value.trim(),
+      hostName: $('mHost').value.trim(),
+      checkinStatus: $('mStatus').value,
+      qrMode: $('mQrMode').value,
+      qrRefreshSeconds: Number($('mQrRefresh').value) || 60,
+      lateGraceMinutes: Number($('mLateGrace').value) || 0,
+      allowWalkIn: $('mAllowWalkIn').checked,
+      expectedUserIds: [...state.formExpectedIds],
+      recorderIds: [...state.formRecorderIds],
+      agenda: $('mAgenda').value.trim()
+    };
+    try {
+      const res = id
+        ? await api('PATCH', `/api/meetings/${encodeURIComponent(id)}`, payload)
+        : await api('POST', '/api/meetings', payload);
+      closeModal('meetingModal');
+      toast(t('saved'));
+      if (!id && res.meeting) {
+        if (!state.meetings.some((x) => x.id === res.meeting.id)) {
+          state.meetings.unshift(res.meeting);
+        }
+        renderAll();
+        openDetailModal(res.meeting.id, 'checkins');
+      }
+      await refreshData();
+    } catch (e) { toast(e.message, true); }
+  });
+
+  $('detailTabSeg').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-dtab]');
+    if (!btn) return;
+    state.detailTab = btn.dataset.dtab;
+    renderDetailModal();
+  });
+
+  $('minutesEditToggleBtn').addEventListener('click', () => { state.minutesEditing = true; renderDetailModal(); });
+  $('minutesCancelEditBtn').addEventListener('click', () => { state.minutesEditing = false; renderDetailModal(); });
+  $('minutesSaveTextBtn').addEventListener('click', async () => {
+    const m = currentDetailMeeting();
+    if (!m) return;
+    try {
+      await api('PUT', `/api/meetings/${encodeURIComponent(m.id)}/minutes`, { content: $('minutesTextarea').value });
+      state.minutesEditing = false;
+      toast(t('saved'));
+      await refreshData();
+    } catch (e) { toast(e.message, true); }
+  });
+
+  const dropzone = $('minutesDropzone');
+  dropzone.addEventListener('click', () => $('minutesFileInput').click());
+  $('minutesFileInput').addEventListener('change', (ev) => uploadMinuteFiles(ev.target.files));
+  dropzone.addEventListener('dragover', (ev) => { ev.preventDefault(); dropzone.classList.add('dragover'); });
+  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+  dropzone.addEventListener('drop', (ev) => {
+    ev.preventDefault();
+    dropzone.classList.remove('dragover');
+    if (ev.dataTransfer && ev.dataTransfer.files) uploadMinuteFiles(ev.dataTransfer.files);
+  });
+
+  $('manualKindSeg').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-mkind]');
+    if (!btn) return;
+    state.manualKind = btn.dataset.mkind;
+    updateManualKindUi();
+  });
+  $('manualForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const m = currentDetailMeeting();
+    if (!m) return;
+    const isGuest = state.manualKind === 'guest';
+    const payload = isGuest
+      ? {
+        isGuest: true,
+        name: $('manGuestName').value.trim(),
+        department: $('manGuestDept').value.trim(),
+        status: $('manStatus').value,
+        note: $('manNote').value.trim()
+      }
+      : {
+        userId: $('manUserId').value,
+        status: $('manStatus').value,
+        note: $('manNote').value.trim()
+      };
+    try {
+      await api('POST', `/api/meetings/${encodeURIComponent(m.id)}/checkins/manual`, payload);
+      closeModal('manualModal');
+      toast(t('saved'));
+      await refreshData();
+    } catch (e) { toast(e.message, true); }
+  });
+
+  $('wecomOrgSearch').addEventListener('input', renderOrgTree);
+  $('wecomOrgTree').addEventListener('change', (ev) => {
+    const input = ev.target;
+    if (input.dataset.orgUser) {
+      if (input.checked) state.orgSelected.add(input.dataset.orgUser);
+      else state.orgSelected.delete(input.dataset.orgUser);
+      renderOrgTree();
+    } else if (input.dataset.orgDept !== undefined) {
+      const ids = input.dataset.orgDept.split(',').filter(Boolean);
+      for (const id of ids) {
+        if (input.checked) state.orgSelected.add(id);
+        else state.orgSelected.delete(id);
+      }
+      renderOrgTree();
+    }
+  });
+  $('wecomOrgConfirmBtn').addEventListener('click', async () => {
+    const userids = [...state.orgSelected];
+    if (!userids.length) { closeModal('wecomOrgModal'); return; }
+    try {
+      const res = await api('POST', '/api/wecom/ensure-users', { userids });
+      await refreshData();
+      if (state.orgTarget === 'expected') {
+        for (const item of (res.users || [])) state.formExpectedIds.add(item.userId);
+        renderMeetingFormChips();
+      }
+      closeModal('wecomOrgModal');
+      toast(t('saved'));
+    } catch (e) { toast(e.message, true); }
+  });
+
+  $('addMemberBtn').addEventListener('click', () => {
+    $('memberModalTitle').textContent = t('addMember');
+    $('muId').value = '';
+    $('muName').value = '';
+    $('muNameEn').value = '';
+    $('muDept').value = '';
+    $('muWecom').value = '';
+    $('muRole').value = 'member';
+    $('muActive').checked = true;
+    openModal('memberModal');
+  });
+  $('importWecomMemberBtn').addEventListener('click', () => openWecomOrgModal('members'));
+  $('memberForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const id = $('muId').value;
+    const payload = {
+      name: $('muName').value.trim(),
+      nameEn: $('muNameEn').value.trim(),
+      department: $('muDept').value.trim(),
+      wecomUserId: $('muWecom').value.trim(),
+      role: $('muRole').value,
+      active: $('muActive').checked
+    };
+    try {
+      if (id) await api('PATCH', `/api/users/${encodeURIComponent(id)}`, payload);
+      else await api('POST', '/api/users', payload);
+      closeModal('memberModal');
+      toast(t('saved'));
+      await refreshData();
+    } catch (e) { toast(e.message, true); }
+  });
+
+  $('profileBtn').addEventListener('click', () => {
+    const u = state.user;
+    if (!u) return;
+    $('pfNameEn').value = u.nameEn || '';
+    $('pfDept').value = u.department || '';
+    if (!state.wecomEnabled) {
+      $('wecomBindStatus').textContent = t('wecomNotConfiguredText');
+      $('wecomBindBtn').classList.add('hidden');
+    } else if (u.wecomUserId) {
+      $('wecomBindStatus').textContent = t('wecomBoundText', { id: u.wecomUserId });
+      $('wecomBindBtn').classList.add('hidden');
+    } else {
+      $('wecomBindStatus').textContent = t('wecomUnboundText');
+      $('wecomBindBtn').classList.remove('hidden');
+    }
+    openModal('profileModal');
+  });
+  $('profileForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    try {
+      await api('PATCH', `/api/users/${encodeURIComponent(state.me)}`, {
+        nameEn: $('pfNameEn').value.trim(),
+        department: $('pfDept').value.trim()
+      });
+      closeModal('profileModal');
+      toast(t('saved'));
+      await refreshData();
+    } catch (e) { toast(e.message, true); }
+  });
+  $('wecomBindBtn').addEventListener('click', async () => {
+    try {
+      const r = await api('GET', '/api/wecom/bind');
+      if (r.url) location.href = r.url;
+    } catch (e) { toast(e.message, true); }
+  });
+  $('openPwdBtn').addEventListener('click', () => {
+    closeModal('profileModal');
     $('pwOld').value = '';
     $('pwNew').value = '';
     $('pwConfirm').value = '';
-    $('pwdModal').classList.remove('hidden');
-  };
-  $('pwdForm').onsubmit = async (ev) => {
+    openModal('pwdModal');
+  });
+  $('pwdForm').addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const oldP = $('pwOld').value;
-    const np = $('pwNew').value;
-    const cp = $('pwConfirm').value;
-    if (np !== cp) { toast(t('pwdMismatch'), 'error'); return; }
-    if (np.length < 6) { toast(t('pwdTooShort'), 'error'); return; }
+    if ($('pwNew').value !== $('pwConfirm').value) { toast(t('pwdMismatch'), true); return; }
     try {
-      await api('/api/auth/password', { method: 'PATCH', body: { oldPassword: oldP, newPassword: np } });
-      $('pwdModal').classList.add('hidden');
+      await api('PATCH', '/api/auth/password', { oldPassword: $('pwOld').value, newPassword: $('pwNew').value });
+      closeModal('pwdModal');
       toast(t('pwdChanged'));
-    } catch (e) { toast(e.message === 'old password incorrect' ? t('oldPwdWrong') : e.message, 'error'); }
-  };
-  document.querySelectorAll('[data-setlang]').forEach((b) => { b.onclick = () => setLang(b.dataset.setlang); });
-  $('wecomLoginBtn').onclick = async () => {
-    try {
-      const r = await api('/api/wecom/auth');
-      if (r.url) window.location.href = r.url;
-    } catch (e) { toast(e.message || '企业微信未配置', 'error'); }
-  };
-  $('wecomQrBtn').onclick = async () => {
-    try {
-      const r = await api('/api/wecom/qr');
-      if (r.url) window.location.href = r.url;
-    } catch (e) { toast(e.message || '企业微信扫码登录未配置', 'error'); }
-  };
+    } catch (e) { toast(e.message, true); }
+  });
 
-  // 导航
-  const sb = () => document.querySelector('.sidebar');
-  const sbBackdrop = () => $('sidebarBackdrop');
-  const setSidebar = (open) => { sb().classList.toggle('open', open); sbBackdrop().classList.toggle('hidden', !open); };
-  document.querySelectorAll('.nav-item, .mnav-item').forEach((b) => { b.onclick = () => { switchTab(b.dataset.tab); setSidebar(false); }; });
-  $('menuBtn').onclick = () => setSidebar(!sb().classList.contains('open'));
-  $('sidebarBackdrop').onclick = () => setSidebar(false);
-  $('addMeetingBtn').onclick = () => openMeetingModal(null);
-  $('logoutBtn').onclick = logout;
-  $('profileBtn').onclick = openProfileModal;
-  $('profileForm').onsubmit = saveProfile;
-
-  // 日历导航
-  $('prevMonthBtn').onclick = () => { S.viewDate.setMonth(S.viewDate.getMonth() - 1); renderCalendar(); };
-  $('nextMonthBtn').onclick = () => { S.viewDate.setMonth(S.viewDate.getMonth() + 1); renderCalendar(); };
-  $('todayBtn').onclick = () => { S.viewDate = new Date(); renderCalendar(); };
-
-  // 列表筛选
-  $('fCountry').onchange = (e) => { S.listFilters.country = e.target.value; renderList(); };
-  $('fType').onchange = (e) => { S.listFilters.type = e.target.value; renderList(); };
-  $('fEmployee').onchange = (e) => { S.listFilters.employee = e.target.value; renderList(); };
-  $('fStatus').onchange = (e) => { S.listFilters.status = e.target.value; renderList(); };
-  $('fFrom').onchange = (e) => { S.listFilters.from = e.target.value; renderList(); };
-  $('fTo').onchange = (e) => { S.listFilters.to = e.target.value; renderList(); };
-  $('fSearch').oninput = (e) => { S.listFilters.search = e.target.value; renderList(); };
-  $('fReset').onclick = () => { S.listFilters = { country: '', type: '', employee: '', status: '', from: '', to: '', search: '' }; renderList(); };
-  $('exportCsvBtn').onclick = exportCSV;
-
-  // 统计
-  document.querySelectorAll('#statsScope .seg-item').forEach((b) => { b.onclick = () => { S.statsScope = b.dataset.scope; renderStats(); }; });
-  document.querySelectorAll('#statsView .seg-item').forEach((b) => { b.onclick = () => { S.statsView = b.dataset.view; renderStats(); }; });
-  document.querySelectorAll('#trendMetricTeam .seg-item, #trendMetricMine .seg-item').forEach((b) => { b.onclick = () => { S.statsTrendMetric = b.dataset.metric; renderStats(); }; });
-  document.querySelectorAll('#empSort .seg-item').forEach((b) => { b.onclick = () => { S.statsEmpSort = b.dataset.sort; renderStats(); }; });
-  const empCollapseBtn = $('empCollapseBtn');
-  if (empCollapseBtn) {
-    empCollapseBtn.title = t('empStatsToggle');
-    empCollapseBtn.onclick = () => {
-      const body = $('employeeBars');
-      const closed = body.classList.toggle('collapsed');
-      empCollapseBtn.classList.toggle('closed', closed);
-    };
-  }
-  $('exportStatsBtn').onclick = exportCSV;
-
-  // 会议弹窗
-  $('meetingForm').onsubmit = saveMeeting;
-  $('mDate').onchange = () => { checkConflicts(); updateTzHint(); };
-  $('mStart').onchange = () => { checkConflicts(); updateTzHint(); };
-  $('mEnd').onchange = () => { checkConflicts(); updateTzHint(); };
-  $('selNoneEmps').onclick = () => { S._selEmps = []; renderEmployeeChips(); checkConflicts(); };
-  $('wecomOrgBtn').onclick = openWecomOrgPicker;
-  $('wecomOrgConfirm').onclick = confirmWecomOrgSelection;
-  $('recentParticipantsToggle').onclick = () => {
-    $('recentParticipantsBox').classList.toggle('hidden');
-    renderRecentParticipants();
-  };
-  $('mDelete').onclick = async () => {
-    const id = $('mId').value;
-    if (!id || !confirm(t('confirmDelete'))) return;
-    const clone = JSON.parse(JSON.stringify(S.meetings.find((x) => x.id === id)));
-    try {
-      await api('/api/meetings/' + id, { method: 'DELETE' });
-      $('meetingModal').classList.add('hidden');
-      toastWithAction(t('deletedUndo'), t('undo'), async () => {
-        try {
-          await api('/api/meetings', { method: 'POST', body: { title: clone.title, country: clone.country, type: clone.type, channel: clone.channel, meetingUrl: clone.meetingUrl, date: clone.date, start: clone.start, end: clone.end, employeeIds: clone.employeeIds, note: clone.note, repeat: clone.repeat } });
-          toast(t('saved'));
-        } catch (e2) { toast(e2.message, 'error'); }
-      });
-      await loadBootstrap();
-    } catch (e) { toast(e.message, 'error'); }
-  };
-
-  // 成员弹窗
-  $('wecomBindBtn').onclick = bindCurrentWecom;
-  $('addMemberBtn').onclick = () => openMemberModal(null);
-  $('muOffAdd').onclick = () => {
-    const d = $('muOffDate').value;
-    if (!d) { toast(t('required'), 'error'); return; }
-    if (!S._offDays.includes(d)) S._offDays.push(d);
-    $('muOffDate').value = '';
-    renderOffChips();
-  };
-  $('memberForm').onsubmit = async (ev) => {
+  $('settingsBtn').addEventListener('click', () => {
+    $('setQrMode').value = state.meta.defaultQrMode || 'dynamic';
+    $('setQrRefresh').value = state.meta.defaultQrRefreshSeconds || 60;
+    $('setLateGrace').value = state.meta.defaultLateGraceMinutes || 10;
+    openModal('settingsModal');
+  });
+  $('settingsForm').addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const id = $('muId').value;
-    const body = {
-      name: $('muName').value.trim(),
-      nameEn: $('muNameEn').value.trim(),
-      wecomUserId: $('muWecom').value.trim(),
-      email: $('muEmail').value.trim(),
-      role: $('muRole').value,
-      active: $('muActive').checked,
-      offDays: S._offDays,
-      me: S.me ? S.me.id : ''
-    };
-    if (!body.name) { toast(t('required'), 'error'); return; }
-    if (body.wecomUserId && S.users.some((u) => u.id !== id && u.wecomUserId === body.wecomUserId)) {
-      toast(t('wecomUserIdDuplicate'), 'error');
-      return;
-    }
     try {
-      if (id) await api('/api/users/' + id, { method: 'PATCH', body });
-      else await api('/api/users', { method: 'POST', body });
-      $('memberModal').classList.add('hidden');
+      await api('PATCH', '/api/settings', {
+        defaultQrMode: $('setQrMode').value,
+        defaultQrRefreshSeconds: Number($('setQrRefresh').value) || 60,
+        defaultLateGraceMinutes: Number($('setLateGrace').value) || 0
+      });
+      closeModal('settingsModal');
       toast(t('saved'));
-      await loadBootstrap();
-    } catch (e) { toast(e.message === 'wecom user id already bound' ? t('wecomUserIdDuplicate') : e.message, 'error'); }
-  };
+      await refreshData();
+    } catch (e) { toast(e.message, true); }
+  });
 
-  // 详情
-  $('detailEditBtn').onclick = () => {
-    $('detailModal').classList.add('hidden');
-    if (S.detailId) openMeetingModal(S.detailId);
-  };
-
-  // 提醒
-  $('bellBtn').onclick = (ev) => {
+  $('backupBtn').addEventListener('click', (ev) => {
     ev.stopPropagation();
-    $('bellPanel').classList.toggle('hidden');
-    if (!$('bellPanel').classList.contains('hidden')) S.unreadReminders = 0; // 打开面板即标记已读
-    renderBell();
-  };
-  $('remindSettingsBtn').onclick = () => {
-    $('bellPanel').classList.add('hidden');
-    $('setMinutes').value = S.meta.reminderMinutes;
-    $('setSound').checked = S.soundPref;
-    // 团队时区选项
-    const tzSel = $('setTZ');
-    tzSel.innerHTML = '';
-    const TZS = ['Asia/Shanghai', 'Asia/Karachi', 'Asia/Kolkata', 'Asia/Dhaka', 'Asia/Dubai',
-      'Asia/Bangkok', 'Asia/Jakarta', 'Asia/Almaty', 'Asia/Tashkent',
-      'Africa/Lagos', 'Africa/Cairo', 'Europe/London', 'Europe/Berlin',
-      'America/New_York', 'America/Los_Angeles'];
-    TZS.forEach((z) => {
-      const o = document.createElement('option');
-      o.value = z;
-      o.textContent = `${z} (${tzLabel(z)})`;
-      tzSel.appendChild(o);
-    });
-    tzSel.value = teamTZ();
-    const isAdminUser = isAdmin();
-    $('setMinutes').disabled = !isAdminUser;
-    tzSel.disabled = !isAdminUser;
-    $('settingsModal').classList.remove('hidden');
-  };
-  $('setSaveBtn').onclick = async () => {
+    const panel = $('backupPanel');
+    const rect = ev.currentTarget.getBoundingClientRect();
+    panel.style.left = Math.min(window.innerWidth - 220, rect.left) + 'px';
+    panel.style.bottom = (window.innerHeight - rect.top + 8) + 'px';
+    panel.classList.toggle('hidden');
+  });
+  $('backupExportBtn').addEventListener('click', async () => {
+    $('backupPanel').classList.add('hidden');
     try {
-      S.soundPref = $('setSound').checked;
-      localStorage.setItem('mb_sound', S.soundPref ? '1' : '0');
-      if (isAdmin()) {
-        await api('/api/settings', {
-          method: 'PATCH',
-          body: { reminderMinutes: parseInt($('setMinutes').value, 10) || 10, timezone: $('setTZ').value }
-        });
-      }
-      $('settingsModal').classList.add('hidden');
-      toast(t('saved'));
-      await loadBootstrap();
-    } catch (e) { toast(e.message, 'error'); }
-  };
-
-  // 备份
-  $('backupBtn').onclick = (ev) => { ev.stopPropagation(); $('backupPanel').classList.toggle('hidden'); };
-  $('backupExportBtn').onclick = () => { $('backupPanel').classList.add('hidden'); exportBackup(); };
-  $('backupImportBtn').onclick = () => { $('backupPanel').classList.add('hidden'); importBackup(); };
-
-  // 关闭弹窗
-  document.querySelectorAll('[data-close]').forEach((b) => {
-    b.onclick = () => $(b.dataset.close).classList.add('hidden');
+      const data = await api('GET', '/api/export');
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `meetingsign-backup-${todayStr()}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    } catch (e) { toast(e.message, true); }
   });
-  // 登录遮罩只能通过成功认证或退出后状态切换控制，不能被空白点击关闭。
-  document.querySelectorAll('.overlay:not(#loginOverlay)').forEach((ov) => {
-    ov.addEventListener('click', (ev) => { if (ev.target === ov) ov.classList.add('hidden'); });
+  $('backupImportBtn').addEventListener('click', () => {
+    $('backupPanel').classList.add('hidden');
+    $('backupFileInput').click();
   });
-  document.addEventListener('click', (ev) => {
-    if (!ev.target.closest('#bellPanel') && !ev.target.closest('#bellBtn')) $('bellPanel').classList.add('hidden');
-    if (!ev.target.closest('#backupPanel') && !ev.target.closest('#backupBtn')) $('backupPanel').classList.add('hidden');
-    if (window.innerWidth <= 860 && !ev.target.closest('.sidebar') && !ev.target.closest('#menuBtn')) {
-      document.querySelector('.sidebar').classList.remove('open');
-      $('sidebarBackdrop').classList.add('hidden');
-    }
+  $('backupFileInput').addEventListener('change', async (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    ev.target.value = '';
+    if (!file || !confirm(t('confirmImport'))) return;
+    try {
+      const json = JSON.parse(await file.text());
+      await api('POST', '/api/import', json);
+      toast(t('importSuccess'));
+      await refreshData();
+    } catch (e) { toast(e.message, true); }
   });
-}
 
-/* ---------------- 启动 ---------------- */
-(async function init() {
-  bindEvents();
-  applyLang();
-  switchTab('calendar');
-  try {
-    const data = await api('/api/bootstrap');
-    if (data.authenticated && data.me) {
-      // 已有有效会话（账号密码或企业微信登录过）
-      applyData(data);
-      enterApp();
-    } else {
-      // 未登录：显示登录页
-      S.wecom = data.wecom || { enabled: false };
-      showWecomLoginOptions();
-      $('loginOverlay').classList.remove('hidden');
-    }
-  } catch (e) {
-    toast('Server unreachable: ' + e.message, 'error');
-    $('loginOverlay').classList.remove('hidden');
-  }
-  connectSSE();
+  document.title = t('pageTitle');
+  applyI18n();
+  bootstrap();
 })();
