@@ -145,4 +145,19 @@ test('normalizeStore 持久化离职字段与企微同步元数据并兼容旧�
   assert.equal(s.meta.lastWecomSyncAt, 1700000001000);
   assert.equal(s.meta.lastWecomSyncSummary.departed, 3);
   assert.equal(s.meta.lastWecomSyncSummary.filteredInactiveCount, 4);
+  assert.equal(s.meta.theme, 'warm-pine');
+});
+
+test('normalizeTheme 与 normalizeStore 正确校验并回退配色主题', () => {
+  assert.equal(meetings.normalizeTheme('warm-pine'), 'warm-pine');
+  assert.equal(meetings.normalizeTheme('jade-emerald'), 'jade-emerald');
+  assert.equal(meetings.normalizeTheme('alabaster-iris'), 'alabaster-iris');
+  assert.equal(meetings.normalizeTheme('ivory-violet'), 'ivory-violet');
+  assert.equal(meetings.normalizeTheme('unknown-neon'), 'warm-pine');
+  assert.equal(meetings.normalizeTheme(''), 'warm-pine');
+
+  const s1 = meetings.normalizeStore({ meta: { theme: 'alabaster-iris' } });
+  assert.equal(s1.meta.theme, 'alabaster-iris');
+  const s2 = meetings.normalizeStore({ meta: { theme: 'invalid-theme' } });
+  assert.equal(s2.meta.theme, 'warm-pine');
 });

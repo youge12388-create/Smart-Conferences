@@ -377,7 +377,11 @@
       act_settings_update: '更新系统设置',
 
       // 系统设置
-      settingsTitle: '默认签到规则设置',
+      settingsTitle: '系统设置',
+      themeSectionTitle: '界面配色方案',
+      themeSectionHint: '点击卡片即时预览，保存后全端（含大屏与扫码页）同步生效',
+      rulesSectionTitle: '默认签到与同步规则',
+      themeAuditPrefix: '配色方案',
       defaultQrMode: '新建会议默认二维码模式',
       defaultQrRefresh: '动态码默认刷新秒数',
       defaultLateGrace: '默认迟到宽限分钟数',
@@ -779,7 +783,11 @@
       act_backup_import: 'Restore Backup',
       act_settings_update: 'Update Settings',
 
-      settingsTitle: 'Default Check-in Rules',
+      settingsTitle: 'System Settings',
+      themeSectionTitle: 'Interface Color Theme',
+      themeSectionHint: 'Click a card to preview live; save to sync across workspace, display & mobile check-in',
+      rulesSectionTitle: 'Default Check-in & Sync Rules',
+      themeAuditPrefix: 'Theme',
       defaultQrMode: 'Default QR Mode for New Meetings',
       defaultQrRefresh: 'Default Dynamic Refresh (sec)',
       defaultLateGrace: 'Default Late Grace (min)',

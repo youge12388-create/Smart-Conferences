@@ -205,6 +205,9 @@
     }
     try {
       state.info = await api('GET', `/api/checkin/${encodeURIComponent(meetingId)}/info?t=${encodeURIComponent(token)}`);
+      if (window.MS_THEME && state.info && state.info.theme) {
+        window.MS_THEME.apply(state.info.theme, { persist: true });
+      }
       renderState();
     } catch (e) {
       renderHeader(null);

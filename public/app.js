@@ -18,6 +18,7 @@
     edit: '<path d="M12 20h9M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>',
     clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
     pulse: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+    check: '<path d="M20 6L9 17l-5-5" stroke-width="2.4"/>',
     checkCircle: '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="M22 4L12 14.01l-3-3"/>',
     download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
     bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
@@ -88,9 +89,104 @@
     orgTarget: 'expected',
     orgData: null,
     orgSelected: new Set(),
+    settingsOriginalTheme: '',
+    settingsDraftTheme: '',
     sse: null,
     deepLinkHandled: false
   };
+
+  function themePalette() {
+    return (window.MS_THEME && window.MS_THEME.palette)
+      ? window.MS_THEME.palette()
+      : {
+          ringTrack: '#E4DFD4',
+          ringStroke: '#1F5C4D',
+          trendStroke: '#1F5C4D',
+          trendArea: '#1F5C4D',
+          trendAreaOpacity: 0.18,
+          donutTrack: '#ECE7DB',
+          donut: { ontime: '#1F5C4D', manual: '#3A6F82', leave: '#6E5A82', late: '#B4651A', absent: '#B3402E' },
+          screenEmpty: '#8FB3A4'
+        };
+  }
+
+  function themeDisplayName(id) {
+    const list = (window.MS_THEME && window.MS_THEME.LIST) || [];
+    const item = list.find((x) => x.id === id);
+    if (!item) return id || '';
+    return getLang() === 'en' ? item.nameEn : item.nameZh;
+  }
+
+  function isSettingsOpen() {
+    const el = $('settingsModal');
+    return !!(el && !el.classList.contains('hidden'));
+  }
+
+  function syncThemeFromMeta(meta) {
+    if (!window.MS_THEME || !meta || !meta.theme) return;
+    if (isSettingsOpen()) return;
+    const prev = window.MS_THEME.get();
+    const next = window.MS_THEME.apply(meta.theme, { persist: true });
+    if (prev !== next && state.authenticated) {
+      renderAll();
+    }
+  }
+
+  function renderThemePicker() {
+    const grid = $('themePickerGrid');
+    if (!grid || !window.MS_THEME) return;
+    const activeId = window.MS_THEME.normalize(state.settingsDraftTheme || window.MS_THEME.get());
+    const en = getLang() === 'en';
+    grid.innerHTML = window.MS_THEME.LIST.map((item) => {
+      const p = item.preview;
+      const selected = item.id === activeId;
+      const name = en ? item.nameEn : item.nameZh;
+      const tag = en ? item.tagEn : item.tagZh;
+      const desc = en ? item.descEn : item.descZh;
+      return `
+        <button type="button" class="theme-option ${selected ? 'active' : ''}" data-pick-theme="${esc(item.id)}" aria-pressed="${selected ? 'true' : 'false'}">
+          <div class="theme-thumb" style="--th-bg:${p.bg};--th-side:${p.sidebar};--th-card:${p.card};--th-border:${p.border};--th-primary:${p.primary};--th-accent:${p.accent}">
+            <div class="theme-thumb-side ${p.sidebarDark ? 'is-dark' : ''}">
+              <div class="theme-thumb-dot-row"><span class="theme-thumb-logo"></span></div>
+              <span class="theme-thumb-bar active"></span>
+              <span class="theme-thumb-bar"></span>
+              <span class="theme-thumb-bar"></span>
+            </div>
+            <div class="theme-thumb-main">
+              <div class="theme-thumb-top">
+                <span class="theme-thumb-title"></span>
+                <span class="theme-thumb-cta"></span>
+              </div>
+              <div class="theme-thumb-cards">
+                <span class="theme-thumb-kpi"></span>
+                <span class="theme-thumb-kpi"></span>
+                <span class="theme-thumb-kpi"></span>
+              </div>
+              <div class="theme-thumb-panel">
+                <span class="theme-thumb-line"></span>
+                <span class="theme-thumb-line accent"></span>
+              </div>
+            </div>
+          </div>
+          <span class="theme-check" aria-hidden="true">${icon('check', 'ico ico-sm')}</span>
+          <div class="theme-option-body">
+            <div class="theme-option-head">
+              <span class="theme-option-name">
+                <span>${esc(name)}</span>
+                <span class="theme-swatches">
+                  <span class="theme-swatch" style="background:${p.primary}"></span>
+                  <span class="theme-swatch" style="background:${p.accent}"></span>
+                  <span class="theme-swatch" style="background:${p.bg}"></span>
+                </span>
+              </span>
+              <span class="theme-option-tag">${esc(tag)}</span>
+            </div>
+            <div class="theme-option-desc">${esc(desc)}</div>
+          </div>
+        </button>
+      `;
+    }).join('');
+  }
 
   function $(id) { return document.getElementById(id); }
   function esc(s) {
@@ -204,7 +300,17 @@
   }
 
   function openModal(id) { $(id).classList.remove('hidden'); }
-  function closeModal(id) { $(id).classList.add('hidden'); }
+  function closeModal(id) {
+    $(id).classList.add('hidden');
+    if (id === 'settingsModal' && window.MS_THEME && state.settingsOriginalTheme) {
+      if (window.MS_THEME.get() !== state.settingsOriginalTheme) {
+        window.MS_THEME.apply(state.settingsOriginalTheme, { persist: false });
+        if (state.authenticated) renderAll();
+      }
+      state.settingsOriginalTheme = '';
+      state.settingsDraftTheme = '';
+    }
+  }
 
   /* ------------------------------ 初始化与实时同步 ------------------------------ */
 
@@ -221,7 +327,10 @@
     try {
       const data = await api('GET', '/api/bootstrap');
       state.wecomEnabled = !!(data.wecom && data.wecom.enabled);
-      if (data.meta) state.meta = data.meta;
+      if (data.meta) {
+        state.meta = data.meta;
+        syncThemeFromMeta(data.meta);
+      }
 
       if (!data.authenticated) {
         state.authenticated = false;
@@ -308,6 +417,7 @@
           state.users = data.users || [];
           state.meetings = data.meetings || [];
           state.meta = data.meta || state.meta;
+          syncThemeFromMeta(state.meta);
           state.auditLogs = data.auditLogs || [];
           updateMeBadge();
           renderAll();
@@ -524,13 +634,14 @@
     const ringR = 21;
     const ringC = 2 * Math.PI * ringR;
     const ringDash = attendRate != null ? ((attendRate / 100) * ringC).toFixed(2) : '0';
+    const pal = themePalette();
 
     $('mineHeroStrip').innerHTML = `
       <div class="mine-hero-main">
         <div class="mine-ring-wrap">
           <svg viewBox="0 0 54 54" class="mine-ring-svg">
-            <circle cx="27" cy="27" r="${ringR}" fill="none" stroke="#E4DFD4" stroke-width="4.8"/>
-            <circle cx="27" cy="27" r="${ringR}" fill="none" stroke="#1F5C4D" stroke-width="4.8" stroke-linecap="round" stroke-dasharray="${ringDash} ${ringC.toFixed(2)}"/>
+            <circle cx="27" cy="27" r="${ringR}" fill="none" stroke="${pal.ringTrack}" stroke-width="4.8"/>
+            <circle cx="27" cy="27" r="${ringR}" fill="none" stroke="${pal.ringStroke}" stroke-width="4.8" stroke-linecap="round" stroke-dasharray="${ringDash} ${ringC.toFixed(2)}"/>
           </svg>
           <div class="mine-ring-meta">
             <strong>${attendRate != null ? attendRate + '%' : '–'}</strong>
@@ -782,14 +893,15 @@
     const maxIdx = pts.findIndex((p) => p.pct === maxPct);
     const colW = plotW / Math.max(1, recent.length);
     const gridLevels = [100, 50, 0];
+    const pal = themePalette();
 
     el.innerHTML = `
       <div class="trend-svg-wrap">
         <svg viewBox="0 0 ${W} ${H}" class="trend-svg" preserveAspectRatio="xMidYMid meet">
           <defs>
-            <linearGradient id="pineAreaGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="#1F5C4D" stop-opacity="0.18"/>
-              <stop offset="100%" stop-color="#1F5C4D" stop-opacity="0.0"/>
+            <linearGradient id="trendAreaGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="${pal.trendArea}" stop-opacity="${pal.trendAreaOpacity}"/>
+              <stop offset="100%" stop-color="${pal.trendArea}" stop-opacity="0.0"/>
             </linearGradient>
           </defs>
           ${gridLevels.map((lv) => {
@@ -799,15 +911,15 @@
               <text x="${padL - 8}" y="${Number(gy) + 3.5}" text-anchor="end" class="trend-axis-text">${lv}%</text>
             `;
           }).join('')}
-          ${areaD ? `<path d="${areaD}" fill="url(#pineAreaGrad)"/>` : ''}
-          ${lineD ? `<path d="${lineD}" fill="none" stroke="#1F5C4D" stroke-width="2.2" stroke-linecap="round"/>` : ''}
+          ${areaD ? `<path d="${areaD}" fill="url(#trendAreaGrad)"/>` : ''}
+          ${lineD ? `<path d="${lineD}" fill="none" stroke="${pal.trendStroke}" stroke-width="2.2" stroke-linecap="round"/>` : ''}
           ${pts.map((p, idx) => {
             const isMax = pts.length > 1 && idx === maxIdx;
             return `
             <g class="trend-point-group" data-open-detail="${esc(p.id)}">
               <title>${esc(p.tip)}</title>
               <rect x="${(p.x - colW / 2).toFixed(1)}" y="${padT}" width="${colW.toFixed(1)}" height="${plotH}" rx="5" class="trend-bar-bg"/>
-              <line x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${p.x.toFixed(1)}" y2="${baseY}" stroke="rgba(31,92,77,0.14)" stroke-width="1"/>
+              <line x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${p.x.toFixed(1)}" y2="${baseY}" stroke="${pal.trendStroke}" stroke-opacity="0.16" stroke-width="1"/>
               <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="7" class="trend-point-halo ${isMax ? 'is-max' : ''}"/>
               <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" class="trend-point-dot ${isMax ? 'is-max' : ''}"/>
               <text x="${p.x.toFixed(1)}" y="${Math.max(12, p.y - 10).toFixed(1)}" text-anchor="middle" class="trend-point-val ${isMax ? 'is-max' : ''}">${esc(p.displayVal)}</text>
@@ -823,12 +935,14 @@
 
   function renderStatsDistChart(totals) {
     const el = $('statsDistChart');
+    const pal = themePalette();
+    const d = pal.donut || {};
     const segments = [
-      { key: 'ontime', label: t('rec_ontime'), count: totals.ontime, color: '#1F5C4D' },
-      { key: 'manual', label: t('rec_manual'), count: totals.manual, color: '#3A6F82' },
-      { key: 'leave', label: t('rec_leave'), count: totals.leave, color: '#6E5A82' },
-      { key: 'late', label: t('rec_late'), count: totals.late, color: '#B4651A' },
-      { key: 'absent', label: t('rec_absent'), count: totals.absent, color: '#B3402E' }
+      { key: 'ontime', label: t('rec_ontime'), count: totals.ontime, color: d.ontime || '#1F5C4D' },
+      { key: 'manual', label: t('rec_manual'), count: totals.manual, color: d.manual || '#3A6F82' },
+      { key: 'leave', label: t('rec_leave'), count: totals.leave, color: d.leave || '#6E5A82' },
+      { key: 'late', label: t('rec_late'), count: totals.late, color: d.late || '#B4651A' },
+      { key: 'absent', label: t('rec_absent'), count: totals.absent, color: d.absent || '#B3402E' }
     ];
     const total = segments.reduce((s, x) => s + x.count, 0);
     if (!total) {
@@ -852,7 +966,7 @@
       <div class="dist-wrap">
         <div class="donut-box">
           <svg viewBox="0 0 120 120" class="donut-svg">
-            <circle cx="60" cy="60" r="${r}" fill="none" stroke="#ECE7DB" stroke-width="9.5"/>
+            <circle cx="60" cy="60" r="${r}" fill="none" stroke="${pal.donutTrack}" stroke-width="9.5"/>
             ${circles}
           </svg>
           <div class="donut-center">
@@ -1255,6 +1369,7 @@
   function formatAuditDetails(details) {
     let s = String(details || '').trim();
     if (!s) return '-';
+    s = s.replace(/\btheme=([a-z0-9-]+)\b/g, (_, id) => `${t('themeAuditPrefix')}: ${themeDisplayName(id)}`);
     s = s.replace(/\((ontime|late|manual|leave)\)/g, (_, st) => `(${t('rec_' + st)})`);
     s = s.replace(/->\s*(open|pending|closed)\b/g, (_, st) => `→ ${t('st_' + st)}`);
     return s;
@@ -1717,6 +1832,17 @@
       updateMeBadge();
       renderAll();
       if (!$('detailModal').classList.contains('hidden')) renderDetailModal();
+      if (isSettingsOpen()) renderThemePicker();
+      return;
+    }
+
+    const pickThemeBtn = ev.target.closest('[data-pick-theme]');
+    if (pickThemeBtn && window.MS_THEME) {
+      const next = window.MS_THEME.normalize(pickThemeBtn.dataset.pickTheme);
+      state.settingsDraftTheme = next;
+      window.MS_THEME.apply(next, { persist: false });
+      renderThemePicker();
+      if (state.authenticated) renderAll();
       return;
     }
 
@@ -2264,17 +2390,30 @@
     $('setQrRefresh').value = state.meta.defaultQrRefreshSeconds || 60;
     $('setLateGrace').value = state.meta.defaultLateGraceMinutes || 10;
     if ($('setWecomAutoSync')) $('setWecomAutoSync').value = state.meta.wecomAutoSyncMinutes != null ? state.meta.wecomAutoSyncMinutes : 15;
+    const savedTheme = window.MS_THEME
+      ? window.MS_THEME.normalize(state.meta && state.meta.theme ? state.meta.theme : window.MS_THEME.get())
+      : 'warm-pine';
+    state.settingsOriginalTheme = savedTheme;
+    state.settingsDraftTheme = savedTheme;
+    renderThemePicker();
     openModal('settingsModal');
   });
   $('settingsForm').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     try {
+      const chosenTheme = window.MS_THEME
+        ? window.MS_THEME.normalize(state.settingsDraftTheme || window.MS_THEME.get())
+        : 'warm-pine';
       await api('PATCH', '/api/settings', {
+        theme: chosenTheme,
         defaultQrMode: $('setQrMode').value,
         defaultQrRefreshSeconds: Number($('setQrRefresh').value) || 60,
         defaultLateGraceMinutes: Number($('setLateGrace').value) || 0,
         wecomAutoSyncMinutes: $('setWecomAutoSync') ? (Number($('setWecomAutoSync').value) || 0) : 15
       });
+      state.settingsOriginalTheme = chosenTheme;
+      state.settingsDraftTheme = chosenTheme;
+      if (window.MS_THEME) window.MS_THEME.apply(chosenTheme, { persist: true });
       closeModal('settingsModal');
       toast(t('saved'));
       await refreshData();

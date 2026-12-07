@@ -120,6 +120,7 @@ const DEFAULT_DATA = () => ({
   ],
   meetings: [],
   meta: {
+    theme: meetings.DEFAULT_THEME,
     defaultQrMode: 'dynamic',
     defaultQrRefreshSeconds: meetings.DEFAULT_QR_REFRESH_SECONDS,
     defaultLateGraceMinutes: meetings.DEFAULT_LATE_GRACE_MINUTES,
@@ -382,14 +383,30 @@ function escapeHtml(s) {
   }[ch]));
 }
 
+const THEME_SERVER_PALETTE = {
+  'warm-pine': { bg: '#F4F1EA', border: '#E4DFD4', primary: '#1F5C4D', soft: '#E3EDE8', ink2: '#4C5B54', qrFg: '#1B332B' },
+  'jade-emerald': { bg: '#F5F7FA', border: '#E2E8F0', primary: '#0D7A5F', soft: '#ECFDF5', ink2: '#475569', qrFg: '#0F172A' },
+  'alabaster-iris': { bg: '#FAFAFD', border: '#E8E6F0', primary: '#5E2CE6', soft: '#F2EEFD', ink2: '#524E63', qrFg: '#110E1B' },
+  'ivory-violet': { bg: '#FAF9FE', border: '#E7E3F3', primary: '#6D28D9', soft: '#F5F3FF', ink2: '#524B6B', qrFg: '#18132B' }
+};
+
+function currentThemeId() {
+  return meetings.normalizeTheme(store && store.meta && store.meta.theme);
+}
+
+function currentThemePalette() {
+  return THEME_SERVER_PALETTE[currentThemeId()] || THEME_SERVER_PALETTE['warm-pine'];
+}
+
 function cbPage(msg, ok, redirectUrl = '') {
+  const pal = currentThemePalette();
   const script = redirectUrl ? `<script>location.replace(${JSON.stringify(redirectUrl)});</script>` : '';
   return `<!DOCTYPE html><html lang="zh"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>会议签到台 MeetingSign</title><style>
-body{font-family:-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;background:#F4F1EA;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px;box-sizing:border-box}
-.card{background:#fff;border:1px solid #E4DFD4;border-radius:12px;box-shadow:0 8px 32px rgba(38,51,46,.12);padding:34px 28px;max-width:380px;width:100%;text-align:center}
-h2{color:#1F5C4D;margin:0 0 12px;font-size:18px;font-weight:700}p{color:#4C5B54;font-size:14px;line-height:1.7;margin:0}
-a{display:inline-block;margin-top:16px;color:#1F5C4D;font-size:13px;font-weight:600;text-decoration:none}
-.spin{width:34px;height:34px;border:3.5px solid #E3EDE8;border-top-color:#1F5C4D;border-radius:50%;margin:0 auto 16px;animation:r .9s linear infinite}
+body{font-family:-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;background:${pal.bg};display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px;box-sizing:border-box}
+.card{background:#fff;border:1px solid ${pal.border};border-radius:12px;box-shadow:0 8px 32px rgba(20,24,36,.12);padding:34px 28px;max-width:380px;width:100%;text-align:center}
+h2{color:${pal.primary};margin:0 0 12px;font-size:18px;font-weight:700}p{color:${pal.ink2};font-size:14px;line-height:1.7;margin:0}
+a{display:inline-block;margin-top:16px;color:${pal.primary};font-size:13px;font-weight:600;text-decoration:none}
+.spin{width:34px;height:34px;border:3.5px solid ${pal.soft};border-top-color:${pal.primary};border-radius:50%;margin:0 auto 16px;animation:r .9s linear infinite}
 @keyframes r{to{transform:rotate(360deg)}}</style></head><body><div class="card">
 ${ok ? '<div class="spin"></div><h2>登录成功，正在进入...</h2>' : `<h2>${escapeHtml(msg)}</h2><a href="/">返回首页</a>`}
 </div>${script}</body></html>`;
@@ -536,7 +553,7 @@ function cacheStatic() {
   staticCache.clear();
   const files = [
     'index.html', 'screen.html', 'checkin.html',
-    'app.js', 'screen.js', 'checkin.js',
+    'theme.js', 'app.js', 'screen.js', 'checkin.js',
     'styles.css', 'i18n.js', 'favicon.svg'
   ];
   try {
@@ -1060,6 +1077,7 @@ async function handleApi(req, res, url) {
       if (!authRes.user) {
         return send(res, 200, {
           authenticated: false,
+          theme: currentThemeId(),
           wecom: { enabled: wecom.isConfigured() },
           meeting: baseInfo
         });
@@ -1081,6 +1099,7 @@ async function handleApi(req, res, url) {
 
       return send(res, 200, {
         authenticated: true,
+        theme: currentThemeId(),
         wecom: { enabled: wecom.isConfigured() },
         user: meetings.sanitizeUser(me),
         meeting: baseInfo,
@@ -1206,7 +1225,10 @@ async function handleApi(req, res, url) {
       if (method === 'GET' && parts.length === 3) {
         const authRes = requireUser(req);
         if (authRes.error) return send(res, authRes.status, { error: authRes.error });
-        return send(res, 200, { meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) });
+        return send(res, 200, {
+          theme: currentThemeId(),
+          meeting: meetings.sanitizeMeeting(m, authRes.user, store.users)
+        });
       }
 
       // PATCH /api/meetings/:id
@@ -1263,7 +1285,7 @@ async function handleApi(req, res, url) {
         const now = Date.now();
         const issued = meetings.createCheckinToken(m, now);
         const checkinUrl = `${getPublicBase(req)}/checkin?id=${encodeURIComponent(m.id)}&t=${encodeURIComponent(issued.token)}`;
-        const svg = qrcode.toSvg(checkinUrl, { quietZone: 4, fg: '#1B332B', bg: '#FFFFFF' });
+        const svg = qrcode.toSvg(checkinUrl, { quietZone: 4, fg: currentThemePalette().qrFg, bg: '#FFFFFF' });
         return send(res, 200, {
           meetingId: m.id,
           checkinStatus: m.checkinStatus,
@@ -1287,7 +1309,7 @@ async function handleApi(req, res, url) {
         const now = Date.now();
         const issued = meetings.createCheckinToken(m, now);
         const checkinUrl = `${getPublicBase(req)}/checkin?id=${encodeURIComponent(m.id)}&t=${encodeURIComponent(issued.token)}`;
-        const svg = qrcode.toSvg(checkinUrl, { quietZone: 4, fg: '#1B332B', bg: '#FFFFFF' });
+        const svg = qrcode.toSvg(checkinUrl, { quietZone: 4, fg: currentThemePalette().qrFg, bg: '#FFFFFF' });
         return send(res, 200, {
           meetingId: m.id,
           checkinStatus: m.checkinStatus,
@@ -1587,7 +1609,10 @@ async function handleApi(req, res, url) {
     if (typeof body.wecomAutoSyncMinutes === 'number') {
       store.meta.wecomAutoSyncMinutes = Math.max(0, Math.min(1440, Math.round(body.wecomAutoSyncMinutes)));
     }
-    recordAudit(authRes.user, 'settings.update');
+    if (typeof body.theme === 'string' && meetings.THEMES.includes(body.theme.trim())) {
+      store.meta.theme = body.theme.trim();
+    }
+    recordAudit(authRes.user, 'settings.update', '', `theme=${currentThemeId()}`);
     scheduleSave();
     broadcast('changed', {});
     return send(res, 200, { meta: store.meta });

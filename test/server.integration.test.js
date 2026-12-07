@@ -271,8 +271,33 @@ test('完整业务闭环：全员建会、权限边界、动态二维码防代�
 
   const setRes = await api('PATCH', '/api/settings', {
     cookie: admin.cookie,
-    body: { wecomAutoSyncMinutes: 20 }
+    body: { wecomAutoSyncMinutes: 20, theme: 'alabaster-iris' }
   });
   assert.equal(setRes.status, 200);
   assert.equal(setRes.json.meta.wecomAutoSyncMinutes, 20);
+  assert.equal(setRes.json.meta.theme, 'alabaster-iris');
+
+  // 非法主题应被忽略且保持原值
+  const badThemeRes = await api('PATCH', '/api/settings', {
+    cookie: admin.cookie,
+    body: { theme: 'neon-garbage' }
+  });
+  assert.equal(badThemeRes.status, 200);
+  assert.equal(badThemeRes.json.meta.theme, 'alabaster-iris');
+
+  // 静态资源 /theme.js 可正常托管，未登录 bootstrap 也能拿到当前主题
+  const themeAsset = await api('GET', '/theme.js');
+  assert.equal(themeAsset.status, 200);
+  assert.ok(themeAsset.text.includes('MS_THEME'));
+  const anonBoot = await api('GET', '/api/bootstrap');
+  assert.equal(anonBoot.status, 200);
+  assert.equal(anonBoot.json.meta.theme, 'alabaster-iris');
+
+  // 恢复默认暖纸深松绿
+  const restoreRes = await api('PATCH', '/api/settings', {
+    cookie: admin.cookie,
+    body: { theme: 'warm-pine' }
+  });
+  assert.equal(restoreRes.status, 200);
+  assert.equal(restoreRes.json.meta.theme, 'warm-pine');
 });

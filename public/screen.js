@@ -179,7 +179,8 @@
 
     const records = (m.checkins || []).filter((r) => r.status !== 'leave').slice(0, 30);
     if (!records.length) {
-      $('screenFeedList').innerHTML = `<div class="empty" style="color:#8FB3A4;padding:34px 12px">${esc(t('screenWaitingScan'))}</div>`;
+      const emptyColor = (window.MS_THEME && window.MS_THEME.palette().screenEmpty) || '#8FB3A4';
+      $('screenFeedList').innerHTML = `<div class="empty" style="color:${emptyColor};padding:34px 12px">${esc(t('screenWaitingScan'))}</div>`;
     } else {
       $('screenFeedList').innerHTML = records.map((r) => `
         <div class="screen-feed-item ${r.id === state.latestRecordId ? 'latest' : ''}">
@@ -255,6 +256,9 @@
       return;
     }
     const boot = await api('GET', '/api/bootstrap');
+    if (window.MS_THEME && boot.meta && boot.meta.theme) {
+      window.MS_THEME.apply(boot.meta.theme, { persist: true });
+    }
     state.wecomEnabled = !!(boot.wecom && boot.wecom.enabled);
     if (!boot.authenticated) {
       $('screenLoginOverlay').classList.remove('hidden');
@@ -264,6 +268,9 @@
     state.authenticated = true;
     try {
       const res = await api('GET', `/api/meetings/${encodeURIComponent(meetingId)}`);
+      if (window.MS_THEME && res.theme) {
+        window.MS_THEME.apply(res.theme, { persist: true });
+      }
       state.meeting = res.meeting;
       if (!state.meeting.canManage) {
         showError(t('opFailed'), t('screenNoPermission'));
@@ -305,11 +312,16 @@
     es.addEventListener('changed', async () => {
       try {
         const res = await api('GET', `/api/meetings/${encodeURIComponent(meetingId)}`);
+        const prevTheme = window.MS_THEME ? window.MS_THEME.get() : '';
+        const themeChanged = !!(window.MS_THEME && res.theme && window.MS_THEME.normalize(res.theme) !== prevTheme);
+        if (window.MS_THEME && res.theme) {
+          window.MS_THEME.apply(res.theme, { persist: true });
+        }
         const prevMode = state.meeting && state.meeting.qrMode;
         const prevRefresh = state.meeting && state.meeting.qrRefreshSeconds;
         state.meeting = res.meeting;
         renderMeeting();
-        if (prevMode !== state.meeting.qrMode || prevRefresh !== state.meeting.qrRefreshSeconds) {
+        if (themeChanged || prevMode !== state.meeting.qrMode || prevRefresh !== state.meeting.qrRefreshSeconds) {
           fetchQr(false);
         } else {
           renderQr();
