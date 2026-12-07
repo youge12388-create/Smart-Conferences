@@ -179,7 +179,7 @@
 
     const records = (m.checkins || []).filter((r) => r.status !== 'leave').slice(0, 30);
     if (!records.length) {
-      $('screenFeedList').innerHTML = `<div class="empty" style="color:#8FB2BC;padding:34px 12px">${esc(t('screenWaitingScan'))}</div>`;
+      $('screenFeedList').innerHTML = `<div class="empty" style="color:#8FB3A4;padding:34px 12px">${esc(t('screenWaitingScan'))}</div>`;
     } else {
       $('screenFeedList').innerHTML = records.map((r) => `
         <div class="screen-feed-item ${r.id === state.latestRecordId ? 'latest' : ''}">

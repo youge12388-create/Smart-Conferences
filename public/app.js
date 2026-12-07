@@ -186,7 +186,7 @@
     return `<span class="sdot ${map[st] || ''}">${esc(t('rec_' + st))}</span>`;
   }
 
-  function kpiCardHtml(label, value, { valueCls = '', iconName = 'calendar', iconCls = '', sub = '', barPct = null } = {}) {
+  function kpiCardHtml(label, value, { valueCls = '', sub = '', barPct = null } = {}) {
     return `
       <div class="kpi-card">
         <div class="kpi-body">
@@ -195,7 +195,6 @@
           ${sub ? `<div class="kpi-sub">${esc(sub)}</div>` : ''}
           ${typeof barPct === 'number' ? `<div class="kpi-bar"><div class="kpi-bar-fill" style="width:${Math.max(0, Math.min(100, barPct))}%"></div></div>` : ''}
         </div>
-        <span class="kpi-icon ${iconCls}">${icon(iconName, 'ico')}</span>
       </div>
     `;
   }
@@ -530,8 +529,8 @@
       <div class="mine-hero-main">
         <div class="mine-ring-wrap">
           <svg viewBox="0 0 54 54" class="mine-ring-svg">
-            <circle cx="27" cy="27" r="${ringR}" fill="none" stroke="#D1FAE5" stroke-width="5"/>
-            <circle cx="27" cy="27" r="${ringR}" fill="none" stroke="#0D7A5F" stroke-width="5" stroke-linecap="round" stroke-dasharray="${ringDash} ${ringC.toFixed(2)}"/>
+            <circle cx="27" cy="27" r="${ringR}" fill="none" stroke="#E4DFD4" stroke-width="4.8"/>
+            <circle cx="27" cy="27" r="${ringR}" fill="none" stroke="#1F5C4D" stroke-width="4.8" stroke-linecap="round" stroke-dasharray="${ringDash} ${ringC.toFixed(2)}"/>
           </svg>
           <div class="mine-ring-meta">
             <strong>${attendRate != null ? attendRate + '%' : '–'}</strong>
@@ -779,6 +778,8 @@
       ? `${lineD} L ${pts[pts.length - 1].x.toFixed(1)} ${baseY} L ${pts[0].x.toFixed(1)} ${baseY} Z`
       : '';
 
+    const maxPct = Math.max(...pts.map((p) => p.pct));
+    const maxIdx = pts.findIndex((p) => p.pct === maxPct);
     const colW = plotW / Math.max(1, recent.length);
     const gridLevels = [100, 50, 0];
 
@@ -786,9 +787,9 @@
       <div class="trend-svg-wrap">
         <svg viewBox="0 0 ${W} ${H}" class="trend-svg" preserveAspectRatio="xMidYMid meet">
           <defs>
-            <linearGradient id="jadeAreaGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="#10B981" stop-opacity="0.22"/>
-              <stop offset="100%" stop-color="#10B981" stop-opacity="0.0"/>
+            <linearGradient id="pineAreaGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#1F5C4D" stop-opacity="0.18"/>
+              <stop offset="100%" stop-color="#1F5C4D" stop-opacity="0.0"/>
             </linearGradient>
           </defs>
           ${gridLevels.map((lv) => {
@@ -798,20 +799,23 @@
               <text x="${padL - 8}" y="${Number(gy) + 3.5}" text-anchor="end" class="trend-axis-text">${lv}%</text>
             `;
           }).join('')}
-          ${areaD ? `<path d="${areaD}" fill="url(#jadeAreaGrad)"/>` : ''}
-          ${lineD ? `<path d="${lineD}" fill="none" stroke="#0D7A5F" stroke-width="2.3" stroke-linecap="round"/>` : ''}
-          ${pts.map((p) => `
+          ${areaD ? `<path d="${areaD}" fill="url(#pineAreaGrad)"/>` : ''}
+          ${lineD ? `<path d="${lineD}" fill="none" stroke="#1F5C4D" stroke-width="2.2" stroke-linecap="round"/>` : ''}
+          ${pts.map((p, idx) => {
+            const isMax = pts.length > 1 && idx === maxIdx;
+            return `
             <g class="trend-point-group" data-open-detail="${esc(p.id)}">
               <title>${esc(p.tip)}</title>
-              <rect x="${(p.x - colW / 2).toFixed(1)}" y="${padT}" width="${colW.toFixed(1)}" height="${plotH}" rx="6" class="trend-bar-bg"/>
-              <line x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${p.x.toFixed(1)}" y2="${baseY}" stroke="rgba(13,122,95,0.14)" stroke-width="1"/>
-              <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="7" class="trend-point-halo"/>
-              <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" class="trend-point-dot"/>
-              <text x="${p.x.toFixed(1)}" y="${Math.max(12, p.y - 10).toFixed(1)}" text-anchor="middle" class="trend-point-val">${esc(p.displayVal)}</text>
+              <rect x="${(p.x - colW / 2).toFixed(1)}" y="${padT}" width="${colW.toFixed(1)}" height="${plotH}" rx="5" class="trend-bar-bg"/>
+              <line x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${p.x.toFixed(1)}" y2="${baseY}" stroke="rgba(31,92,77,0.14)" stroke-width="1"/>
+              <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="7" class="trend-point-halo ${isMax ? 'is-max' : ''}"/>
+              <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" class="trend-point-dot ${isMax ? 'is-max' : ''}"/>
+              <text x="${p.x.toFixed(1)}" y="${Math.max(12, p.y - 10).toFixed(1)}" text-anchor="middle" class="trend-point-val ${isMax ? 'is-max' : ''}">${esc(p.displayVal)}</text>
               <text x="${p.x.toFixed(1)}" y="${H - 18}" text-anchor="middle" class="trend-x-label">${esc(p.shortTitle)}</text>
               <text x="${p.x.toFixed(1)}" y="${H - 4}" text-anchor="middle" class="trend-x-date">${esc(p.md)}</text>
             </g>
-          `).join('')}
+          `;
+          }).join('')}
         </svg>
       </div>
     `;
@@ -820,11 +824,11 @@
   function renderStatsDistChart(totals) {
     const el = $('statsDistChart');
     const segments = [
-      { key: 'ontime', label: t('rec_ontime'), count: totals.ontime, color: '#0D7A5F' },
-      { key: 'manual', label: t('rec_manual'), count: totals.manual, color: '#0284C7' },
-      { key: 'leave', label: t('rec_leave'), count: totals.leave, color: '#7C3AED' },
-      { key: 'late', label: t('rec_late'), count: totals.late, color: '#F59E0B' },
-      { key: 'absent', label: t('rec_absent'), count: totals.absent, color: '#EF4444' }
+      { key: 'ontime', label: t('rec_ontime'), count: totals.ontime, color: '#1F5C4D' },
+      { key: 'manual', label: t('rec_manual'), count: totals.manual, color: '#3A6F82' },
+      { key: 'leave', label: t('rec_leave'), count: totals.leave, color: '#6E5A82' },
+      { key: 'late', label: t('rec_late'), count: totals.late, color: '#B4651A' },
+      { key: 'absent', label: t('rec_absent'), count: totals.absent, color: '#B3402E' }
     ];
     const total = segments.reduce((s, x) => s + x.count, 0);
     if (!total) {
@@ -848,7 +852,7 @@
       <div class="dist-wrap">
         <div class="donut-box">
           <svg viewBox="0 0 120 120" class="donut-svg">
-            <circle cx="60" cy="60" r="${r}" fill="none" stroke="#EEF2F6" stroke-width="9.5"/>
+            <circle cx="60" cy="60" r="${r}" fill="none" stroke="#ECE7DB" stroke-width="9.5"/>
             ${circles}
           </svg>
           <div class="donut-center">

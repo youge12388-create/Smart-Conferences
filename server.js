@@ -385,11 +385,11 @@ function escapeHtml(s) {
 function cbPage(msg, ok, redirectUrl = '') {
   const script = redirectUrl ? `<script>location.replace(${JSON.stringify(redirectUrl)});</script>` : '';
   return `<!DOCTYPE html><html lang="zh"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>会议签到台 MeetingSign</title><style>
-body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:radial-gradient(60% 55% at 20% 15%,rgba(16,185,129,.12),transparent 70%),#F5F7FA;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px;box-sizing:border-box}
-.card{background:#fff;border:1px solid #E2E8F0;border-radius:16px;box-shadow:0 20px 44px -12px rgba(15,23,42,.14);padding:34px 28px;max-width:380px;width:100%;text-align:center}
-h2{color:#0D7A5F;margin:0 0 12px;font-size:18px;font-weight:700}p{color:#475569;font-size:14px;line-height:1.7;margin:0}
-a{display:inline-block;margin-top:16px;color:#0D7A5F;font-size:13px;font-weight:600;text-decoration:none}
-.spin{width:36px;height:36px;border:3.5px solid #D1FAE5;border-top-color:#0D7A5F;border-radius:50%;margin:0 auto 16px;animation:r .9s linear infinite}
+body{font-family:-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;background:#F4F1EA;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px;box-sizing:border-box}
+.card{background:#fff;border:1px solid #E4DFD4;border-radius:12px;box-shadow:0 8px 32px rgba(38,51,46,.12);padding:34px 28px;max-width:380px;width:100%;text-align:center}
+h2{color:#1F5C4D;margin:0 0 12px;font-size:18px;font-weight:700}p{color:#4C5B54;font-size:14px;line-height:1.7;margin:0}
+a{display:inline-block;margin-top:16px;color:#1F5C4D;font-size:13px;font-weight:600;text-decoration:none}
+.spin{width:34px;height:34px;border:3.5px solid #E3EDE8;border-top-color:#1F5C4D;border-radius:50%;margin:0 auto 16px;animation:r .9s linear infinite}
 @keyframes r{to{transform:rotate(360deg)}}</style></head><body><div class="card">
 ${ok ? '<div class="spin"></div><h2>登录成功，正在进入...</h2>' : `<h2>${escapeHtml(msg)}</h2><a href="/">返回首页</a>`}
 </div>${script}</body></html>`;
@@ -1263,7 +1263,7 @@ async function handleApi(req, res, url) {
         const now = Date.now();
         const issued = meetings.createCheckinToken(m, now);
         const checkinUrl = `${getPublicBase(req)}/checkin?id=${encodeURIComponent(m.id)}&t=${encodeURIComponent(issued.token)}`;
-        const svg = qrcode.toSvg(checkinUrl, { quietZone: 4, fg: '#15241F', bg: '#FFFFFF' });
+        const svg = qrcode.toSvg(checkinUrl, { quietZone: 4, fg: '#1B332B', bg: '#FFFFFF' });
         return send(res, 200, {
           meetingId: m.id,
           checkinStatus: m.checkinStatus,
@@ -1287,7 +1287,7 @@ async function handleApi(req, res, url) {
         const now = Date.now();
         const issued = meetings.createCheckinToken(m, now);
         const checkinUrl = `${getPublicBase(req)}/checkin?id=${encodeURIComponent(m.id)}&t=${encodeURIComponent(issued.token)}`;
-        const svg = qrcode.toSvg(checkinUrl, { quietZone: 4, fg: '#15241F', bg: '#FFFFFF' });
+        const svg = qrcode.toSvg(checkinUrl, { quietZone: 4, fg: '#1B332B', bg: '#FFFFFF' });
         return send(res, 200, {
           meetingId: m.id,
           checkinStatus: m.checkinStatus,
