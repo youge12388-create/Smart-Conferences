@@ -541,6 +541,22 @@
           <textarea id="mAgenda" class="input" rows="2" maxlength="2000" data-i18n-ph="fAgendaPh"></textarea>
         </label>
       </div>
+      <div id="mWecomNotifyBox" class="notify-options-box hidden">
+        <div class="notify-options-head">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <span data-i18n="fWecomNotifyTitle">企业微信消息通知</span>
+        </div>
+        <label id="mNotifyOnCreateWrap" class="checkbox-row">
+          <input id="mNotifyOnCreate" type="checkbox" checked>
+          <span data-i18n="fNotifyOnCreate">发起后立即通过企业微信通知相关人员</span>
+        </label>
+        <label id="mRemindBeforeWrap" class="checkbox-row">
+          <input id="mRemindBeforeStart" type="checkbox" checked>
+          <span data-i18n="fRemindBeforeStart">会议开始前 5 分钟主动提醒未签到人员</span>
+        </label>
+        <div id="mWecomNotifyHint" class="field-hint"></div>
+        <div id="mRemindSentHint" class="field-hint hidden" data-i18n="fRemindAlreadySent">本场次已发送过会前提醒；调整开始时间后将按新时间重新提醒。</div>
+      </div>
       <div class="modal-foot">
         <div class="grow"></div>
         <button type="button" class="btn btn-ghost" data-close="meetingModal" data-i18n="cancel">取消</button>

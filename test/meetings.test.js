@@ -161,3 +161,167 @@ test('normalizeTheme 与 normalizeStore 正确校验并回退配色主题', () =
   const s2 = meetings.normalizeStore({ meta: { theme: 'invalid-theme' } });
   assert.equal(s2.meta.theme, 'warm-pine');
 });
+
+test('会议提醒配置校验与历史数据兼容', () => {
+  const created = meetings.cleanMeetingInput({
+    title: '默认提醒会议',
+    date: '2026-12-08',
+    startTime: '15:00',
+    endTime: '16:00'
+  });
+  assert.equal(created.error, undefined);
+  assert.equal(created.meeting.remindBeforeMinutes, 5);
+
+  const disabled = meetings.cleanMeetingInput({
+    title: '关闭提醒会议',
+    date: '2026-12-08',
+    startTime: '15:00',
+    endTime: '16:00',
+    remindBeforeMinutes: 0
+  });
+  assert.equal(disabled.meeting.remindBeforeMinutes, 0);
+
+  const editedKeep = meetings.cleanMeetingInput(
+    { title: '改名后保留', date: '2026-12-08', startTime: '15:00', endTime: '16:00' },
+    { existing: { remindBeforeMinutes: 0, allowWalkIn: true, qrRefreshSeconds: 60, lateGraceMinutes: 10, checkinStatus: 'open' } }
+  );
+  assert.equal(editedKeep.meeting.remindBeforeMinutes, 0);
+
+  const normalized = meetings.normalizeStore({
+    meetings: [
+      { id: 'm_legacy', title: '老会议', date: '2026-12-01', startTime: '09:00', endTime: '10:00' },
+      {
+        id: 'm_new',
+        title: '新会议',
+        date: '2026-12-08',
+        startTime: '15:00',
+        endTime: '16:00',
+        remindBeforeMinutes: 5,
+        preStartRemindedAt: 1700000000000,
+        preStartReminderKey: '2026-12-08 15:00'
+      }
+    ]
+  });
+  assert.equal(normalized.meetings[0].remindBeforeMinutes, 0);
+  assert.equal(normalized.meetings[0].preStartRemindedAt, 0);
+  assert.equal(normalized.meetings[1].remindBeforeMinutes, 5);
+  assert.equal(normalized.meetings[1].preStartRemindedAt, 1700000000000);
+  assert.equal(normalized.meetings[1].preStartReminderKey, '2026-12-08 15:00');
+});
+
+test('collectMeetingNotifyTargets 合并应到人员与纪要负责人、去重并过滤停用/已签到/请假人员', () => {
+  const users = [
+    { id: 'u_1', name: '张三', active: true, wecomUserId: 'zhangsan' },
+    { id: 'u_2', name: '李四', active: true, wecomUserId: 'lisi' },
+    { id: 'u_3', name: '王五', active: true, wecomUserId: 'wangwu' },
+    { id: 'u_4', name: '无企微', active: true, wecomUserId: '' },
+    { id: 'u_5', name: '已离职', active: false, wecomUserId: 'departed' },
+    { id: 'u_6', name: '纪要人', active: true, wecomUserId: 'recorder' }
+  ];
+  const m = {
+    expectedUserIds: ['u_1', 'u_2', 'u_3', 'u_4', 'u_5'],
+    recorderIds: ['u_2', 'u_6'],
+    checkins: [
+      { userId: 'u_1', status: 'ontime' },
+      { userId: 'u_3', status: 'leave' }
+    ]
+  };
+
+  assert.deepEqual(
+    meetings.collectMeetingNotifyTargets(m, users, { excludeCheckedOrLeave: false }),
+    ['zhangsan', 'lisi', 'wangwu', 'recorder']
+  );
+  assert.deepEqual(
+    meetings.collectMeetingNotifyTargets(m, users, { excludeCheckedOrLeave: true }),
+    ['lisi', 'recorder']
+  );
+});
+
+test('getPreStartReminderDueInfo 准确判定会前 5 分钟窗口、去重与改期重置', () => {
+  const m = {
+    id: 'm_1',
+    title: '周例会',
+    date: '2026-12-08',
+    startTime: '14:00',
+    endTime: '15:00',
+    checkinStatus: 'open',
+    remindBeforeMinutes: 5,
+    preStartRemindedAt: 0,
+    preStartReminderKey: ''
+  };
+
+  // 会前 6 分钟：未到窗口
+  assert.equal(meetings.getPreStartReminderDueInfo(m, Date.parse('2026-12-08T13:54:00+08:00')), null);
+
+  // 会前 5 分钟整：命中窗口
+  const due5 = meetings.getPreStartReminderDueInfo(m, Date.parse('2026-12-08T13:55:00+08:00'));
+  assert.ok(due5);
+  assert.equal(due5.remainMinutes, 5);
+  assert.equal(due5.scheduleKey, '2026-12-08 14:00');
+
+  // 会前 30 秒：仍命中，至少显示 1 分钟
+  const due1 = meetings.getPreStartReminderDueInfo(m, Date.parse('2026-12-08T13:59:30+08:00'));
+  assert.ok(due1);
+  assert.equal(due1.remainMinutes, 1);
+
+  // 会议已开始：不再提醒
+  assert.equal(meetings.getPreStartReminderDueInfo(m, Date.parse('2026-12-08T14:00:00+08:00')), null);
+  assert.equal(meetings.getPreStartReminderDueInfo(m, Date.parse('2026-12-08T14:02:00+08:00')), null);
+
+  // 已截止或关闭提醒：不触发
+  assert.equal(meetings.getPreStartReminderDueInfo({ ...m, checkinStatus: 'closed' }, Date.parse('2026-12-08T13:55:00+08:00')), null);
+  assert.equal(meetings.getPreStartReminderDueInfo({ ...m, remindBeforeMinutes: 0 }, Date.parse('2026-12-08T13:55:00+08:00')), null);
+
+  // 同时间档已提醒：防重
+  const reminded = { ...m, preStartRemindedAt: Date.parse('2026-12-08T13:55:05+08:00'), preStartReminderKey: '2026-12-08 14:00' };
+  assert.equal(meetings.getPreStartReminderDueInfo(reminded, Date.parse('2026-12-08T13:56:00+08:00')), null);
+
+  // 改期到 15:00 后：按新时间档重新触发
+  const rescheduled = { ...reminded, startTime: '15:00', endTime: '16:00' };
+  const dueNew = meetings.getPreStartReminderDueInfo(rescheduled, Date.parse('2026-12-08T14:55:10+08:00'));
+  assert.ok(dueNew);
+  assert.equal(dueNew.scheduleKey, '2026-12-08 15:00');
+});
+
+test('buildMeetingInviteCard 与 buildPreStartReminderCard 生成安全且区分的企微文案', () => {
+  const m = {
+    id: 'm_9',
+    title: '研发<评审>&复盘',
+    date: '2026-12-08',
+    startTime: '14:00',
+    endTime: '15:00',
+    location: '3楼<大>会议室',
+    hostName: '叶总',
+    agenda: '讨论 A&B 架构方案',
+    remindBeforeMinutes: 5
+  };
+
+  const normalInvite = meetings.buildMeetingInviteCard(m, {
+    baseUrl: 'https://sign.example.com/',
+    organizerName: '张三',
+    nowMs: Date.parse('2026-12-08T13:00:00+08:00')
+  });
+  assert.equal(normalInvite.title, '新会议通知：研发<评审>&复盘');
+  assert.equal(normalInvite.url, 'https://sign.example.com/?meeting=m_9');
+  assert.ok(normalInvite.buttonText.length <= 4);
+  assert.ok(normalInvite.description.includes('3楼&lt;大&gt;会议室'));
+  assert.ok(normalInvite.description.includes('A&amp;B'));
+  assert.ok(normalInvite.description.includes('发起人：张三'));
+  assert.ok(normalInvite.description.includes('主持人：叶总'));
+
+  const imminentInvite = meetings.buildMeetingInviteCard(m, {
+    baseUrl: 'https://sign.example.com',
+    organizerName: '张三',
+    nowMs: Date.parse('2026-12-08T13:57:00+08:00')
+  });
+  assert.ok(imminentInvite.description.includes('3 分钟后开始'));
+
+  const preStart = meetings.buildPreStartReminderCard(m, {
+    baseUrl: 'https://sign.example.com',
+    remainMinutes: 5
+  });
+  assert.equal(preStart.title, '会议即将开始：研发<评审>&复盘');
+  assert.ok(preStart.description.includes('距离会议开始还有 5 分钟'));
+  assert.ok(preStart.buttonText.length <= 4);
+  assert.notEqual(preStart.title, normalInvite.title);
+});

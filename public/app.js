@@ -1345,7 +1345,7 @@
     const key = 'act_' + a.replace(/\./g, '_');
     const label = t(key) !== key ? t(key) : a;
     if (a.startsWith('checkin.')) return { cat: 'checkin', label, cls: 'pill-ok' };
-    if (a.startsWith('meeting.')) return { cat: 'meeting', label, cls: 'pill-violet' };
+    if (a.startsWith('meeting.') || a === 'wecom.notify.invite') return { cat: 'meeting', label, cls: 'pill-violet' };
     if (a.startsWith('minutes.') || a === 'wecom.notify.minutes') return { cat: 'minutes', label, cls: 'pill-manual' };
     if (a.startsWith('user.') || a.startsWith('wecom.members.')) return { cat: 'member', label, cls: 'pill-leave' };
     if (a.startsWith('wecom.notify.')) return { cat: 'checkin', label, cls: 'pill-pending' };
@@ -1430,6 +1430,30 @@
         ${esc(shortUserName(u))}
       </span>
     `).join('') || `<span class="muted">-</span>`;
+
+    updateWecomNotifyHint();
+  }
+
+  function countFormWecomTargets() {
+    const relatedIds = new Set([...state.formExpectedIds, ...state.formRecorderIds]);
+    const seen = new Set();
+    for (const u of state.users) {
+      if (!u.active || !relatedIds.has(u.id)) continue;
+      const wid = String(u.wecomUserId || '').trim();
+      if (wid) seen.add(wid);
+    }
+    return seen.size;
+  }
+
+  function updateWecomNotifyHint() {
+    const hint = $('mWecomNotifyHint');
+    if (!hint) return;
+    if (!state.wecomEnabled) {
+      hint.textContent = '';
+      return;
+    }
+    const n = countFormWecomTargets();
+    hint.textContent = n > 0 ? t('fWecomNotifyTargetCount', { n }) : t('fWecomNotifyNoTarget');
   }
 
   function updateQrRefreshVisibility() {
@@ -1455,6 +1479,17 @@
     $('mLateGrace').value = isEdit ? meeting.lateGraceMinutes : (state.meta.defaultLateGraceMinutes || 10);
     $('mAllowWalkIn').checked = isEdit ? meeting.allowWalkIn !== false : true;
     $('mAgenda').value = isEdit ? (meeting.agenda || '') : '';
+
+    const notifyBox = $('mWecomNotifyBox');
+    if (notifyBox) {
+      notifyBox.classList.toggle('hidden', !state.wecomEnabled);
+      $('mNotifyOnCreateWrap').classList.toggle('hidden', isEdit);
+      $('mNotifyOnCreate').checked = !isEdit;
+      $('mRemindBeforeStart').checked = isEdit ? Number(meeting.remindBeforeMinutes || 0) > 0 : true;
+      const scheduleKey = isEdit ? `${meeting.date} ${meeting.startTime}` : '';
+      const alreadySent = isEdit && Number(meeting.preStartRemindedAt) > 0 && meeting.preStartReminderKey === scheduleKey;
+      $('mRemindSentHint').classList.toggle('hidden', !alreadySent);
+    }
 
     state.formExpectedIds = new Set(isEdit ? (meeting.expectedUserIds || []) : []);
     state.formRecorderIds = new Set(isEdit ? (meeting.recorderIds || []) : []);
@@ -1487,12 +1522,20 @@
     const toggleLabel = m.checkinStatus === 'open' ? t('closeCheckin') : (m.checkinStatus === 'closed' ? t('reopenCheckin') : t('startCheckin'));
     const nextStatus = m.checkinStatus === 'open' ? 'closed' : 'open';
 
+    const scheduleKey = `${m.date} ${m.startTime}`;
+    const preStartSent = Number(m.preStartRemindedAt) > 0 && m.preStartReminderKey === scheduleKey;
+    const preStartMin = Number(m.remindBeforeMinutes || 0);
+    const preStartPill = (state.wecomEnabled && preStartMin > 0 && (preStartSent || m.checkinStatus !== 'closed'))
+      ? `<span class="pill ${preStartSent ? 'pill-ok' : 'pill-muted'}">${icon('bell')}<span>${esc(preStartSent ? t('preStartRemindedTag') : t('preStartRemindTag', { n: preStartMin }))}</span></span>`
+      : '';
+
     $('detailSummary').innerHTML = `
       <div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           ${statusPill(m.checkinStatus)}
           <span class="pill pill-muted">${icon(m.qrMode === 'dynamic' ? 'shield' : 'qr')}<span>${esc(m.qrMode === 'dynamic' ? t('qrModeTagDynamic', { n: m.qrRefreshSeconds }) : t('qrModeTagStatic'))}</span></span>
           <span class="pill pill-muted">${icon('clock')}<span>${esc(t('graceLabel', { n: m.lateGraceMinutes }))}</span></span>
+          ${preStartPill}
         </div>
         <div class="detail-title">${esc(m.title)}</div>
         <div class="detail-meta-list">
@@ -1831,6 +1874,7 @@
       renderFilterSelects();
       updateMeBadge();
       renderAll();
+      if (!$('meetingModal').classList.contains('hidden')) updateWecomNotifyHint();
       if (!$('detailModal').classList.contains('hidden')) renderDetailModal();
       if (isSettingsOpen()) renderThemePicker();
       return;
@@ -2190,12 +2234,27 @@
       recorderIds: [...state.formRecorderIds],
       agenda: $('mAgenda').value.trim()
     };
+    if (state.wecomEnabled) {
+      payload.remindBeforeMinutes = $('mRemindBeforeStart').checked ? 5 : 0;
+      if (!id) payload.notifyOnCreate = $('mNotifyOnCreate').checked;
+    }
+    const submitBtn = ev.target.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
     try {
       const res = id
         ? await api('PATCH', `/api/meetings/${encodeURIComponent(id)}`, payload)
         : await api('POST', '/api/meetings', payload);
       closeModal('meetingModal');
-      toast(t('saved'));
+      const nr = res.notifyResult;
+      if (nr && nr.sent) {
+        toast(t('savedWithNotify', { n: nr.sentCount || 0 }));
+      } else if (nr && nr.skippedReason === 'no_targets') {
+        toast(t('savedNotifyNoTargets'));
+      } else if (nr && nr.error) {
+        toast(t('savedNotifyFailed', { err: nr.error }), true);
+      } else {
+        toast(t('saved'));
+      }
       if (!id && res.meeting) {
         if (!state.meetings.some((x) => x.id === res.meeting.id)) {
           state.meetings.unshift(res.meeting);
@@ -2204,7 +2263,11 @@
         openDetailModal(res.meeting.id, 'checkins');
       }
       await refreshData();
-    } catch (e) { toast(e.message, true); }
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
   });
 
   $('detailTabSeg').addEventListener('click', (ev) => {

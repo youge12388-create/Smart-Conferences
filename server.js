@@ -534,6 +534,71 @@ function maybeRunAutoWecomSync() {
   });
 }
 
+const PRE_START_CHECK_INTERVAL_MS = Math.max(
+  200,
+  parseInt(process.env.MEETINGSIGN_REMIND_POLL_MS || '15000', 10) || 15000
+);
+const PRE_START_RETRY_COOLDOWN_MS = 90 * 1000;
+const PRE_START_MAX_RETRIES = 2;
+const preStartRemindingIds = new Set();
+const preStartRetryState = new Map();
+
+async function runPreStartReminders(nowMs = Date.now()) {
+  if (!store || !wecom.isConfigured()) return;
+  const baseUrl = String(CONFIG.wecom && CONFIG.wecom.publicBase || '').trim().replace(/\/+$/, '');
+  if (!baseUrl) return;
+
+  for (const m of [...store.meetings]) {
+    const due = meetings.getPreStartReminderDueInfo(m, nowMs);
+    if (!due) continue;
+    if (preStartRemindingIds.has(m.id)) continue;
+
+    const retry = preStartRetryState.get(m.id);
+    if (
+      retry &&
+      retry.scheduleKey === due.scheduleKey &&
+      (retry.attempts >= PRE_START_MAX_RETRIES || (nowMs - retry.lastFailAt) < PRE_START_RETRY_COOLDOWN_MS)
+    ) {
+      continue;
+    }
+
+    const targetIds = meetings.collectMeetingNotifyTargets(m, store.users, { excludeCheckedOrLeave: true });
+    if (!targetIds.length) {
+      m.preStartRemindedAt = nowMs;
+      m.preStartReminderKey = due.scheduleKey;
+      preStartRetryState.delete(m.id);
+      scheduleSave();
+      continue;
+    }
+
+    preStartRemindingIds.add(m.id);
+    try {
+      const card = meetings.buildPreStartReminderCard(m, { baseUrl, remainMinutes: due.remainMinutes });
+      await wecom.sendTextCardMessage(targetIds, card);
+      if (store.meetings.includes(m) && meetings.meetingScheduleKey(m) === due.scheduleKey) {
+        m.preStartRemindedAt = Date.now();
+        m.preStartReminderKey = due.scheduleKey;
+        preStartRetryState.delete(m.id);
+        recordAudit(
+          { id: 'system', name: '系统自动提醒' },
+          'wecom.notify.prestart',
+          m.id,
+          `${m.title} (${targetIds.length}人)`
+        );
+        scheduleSave();
+        broadcast('changed', {});
+      }
+    } catch (e) {
+      const prev = preStartRetryState.get(m.id);
+      const attempts = (prev && prev.scheduleKey === due.scheduleKey ? prev.attempts : 0) + 1;
+      preStartRetryState.set(m.id, { scheduleKey: due.scheduleKey, attempts, lastFailAt: Date.now() });
+      console.log('[wecom-remind] 会前自动提醒失败:', m.id, formatWecomApiError(e));
+    } finally {
+      preStartRemindingIds.delete(m.id);
+    }
+  }
+}
+
 /* ------------------------------ 静态文件 ------------------------------ */
 
 const MIME = {
@@ -1205,6 +1270,8 @@ async function handleApi(req, res, url) {
         ...mt,
         organizerId: authRes.user.id,
         qrSecret: meetings.generateSecret(),
+        preStartRemindedAt: 0,
+        preStartReminderKey: '',
         checkins: [],
         minutes: { content: '', updatedAt: 0, updatedById: '', updatedByName: '', attachments: [] },
         createdAt: now,
@@ -1212,9 +1279,43 @@ async function handleApi(req, res, url) {
       };
       store.meetings.unshift(m);
       recordAudit(authRes.user, 'meeting.create', m.id, m.title);
+
+      let notifyResult = null;
+      if (body && body.notifyOnCreate === true) {
+        if (!wecom.isConfigured()) {
+          notifyResult = { requested: true, sent: false, sentCount: 0, skippedReason: 'wecom_not_configured' };
+        } else {
+          const targetIds = meetings.collectMeetingNotifyTargets(m, store.users, { excludeCheckedOrLeave: false });
+          if (!targetIds.length) {
+            notifyResult = { requested: true, sent: false, sentCount: 0, skippedReason: 'no_targets' };
+          } else {
+            const card = meetings.buildMeetingInviteCard(m, {
+              baseUrl: getPublicBase(req),
+              organizerName: authRes.user.name,
+              nowMs: now
+            });
+            try {
+              await wecom.sendTextCardMessage(targetIds, card);
+              notifyResult = { requested: true, sent: true, sentCount: targetIds.length };
+              const due = meetings.getPreStartReminderDueInfo(m, now);
+              if (due) {
+                m.preStartRemindedAt = Date.now();
+                m.preStartReminderKey = due.scheduleKey;
+                notifyResult.mergedPreStartReminder = true;
+              }
+              recordAudit(authRes.user, 'wecom.notify.invite', m.id, `${m.title} (${targetIds.length}人)`);
+            } catch (e) {
+              notifyResult = { requested: true, sent: false, sentCount: 0, error: formatWecomApiError(e) };
+            }
+          }
+        }
+      }
+
       scheduleSave();
       broadcast('changed', {});
-      return send(res, 200, { meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) });
+      const payload = { meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) };
+      if (notifyResult) payload.notifyResult = notifyResult;
+      return send(res, 200, payload);
     }
 
     if (parts.length >= 3) {
@@ -1239,7 +1340,14 @@ async function handleApi(req, res, url) {
         const body = await readJsonBody(req);
         const { meeting: mt, error } = meetings.cleanMeetingInput(body, { existing: m });
         if (error) return send(res, 400, { error });
+        const prevScheduleKey = meetings.meetingScheduleKey(m);
+        const nextScheduleKey = meetings.meetingScheduleKey(mt);
         Object.assign(m, mt, { updatedAt: Date.now() });
+        if (prevScheduleKey !== nextScheduleKey) {
+          m.preStartRemindedAt = 0;
+          m.preStartReminderKey = '';
+          preStartRetryState.delete(m.id);
+        }
         recordAudit(authRes.user, 'meeting.update', m.id, m.title);
         scheduleSave();
         broadcast('changed', {});
@@ -1253,6 +1361,7 @@ async function handleApi(req, res, url) {
         if (!meetings.canManageMeeting(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
         const idx = store.meetings.findIndex((x) => x.id === m.id);
         store.meetings.splice(idx, 1);
+        preStartRetryState.delete(m.id);
         uploads.removeMeetingUploads(UPLOADS_DIR, m.id);
         recordAudit(authRes.user, 'meeting.delete', m.id, m.title);
         scheduleSave();
@@ -1681,9 +1790,17 @@ server.listen(PORT, () => {
     } catch (e) { reportRuntimeError('cleanup.scheduler', e); }
   }, 60000);
   timer.unref();
+  const remindTimer = setInterval(() => {
+    runPreStartReminders().catch((e) => reportRuntimeError('wecom.prestart_scheduler', e));
+  }, PRE_START_CHECK_INTERVAL_MS);
+  remindTimer.unref();
   if (wecom.isConfigured()) {
     const bootSync = setTimeout(() => { maybeRunAutoWecomSync(); }, 8000);
     bootSync.unref();
+    const bootRemind = setTimeout(() => {
+      runPreStartReminders().catch((e) => reportRuntimeError('wecom.prestart_boot', e));
+    }, Math.min(3000, PRE_START_CHECK_INTERVAL_MS));
+    bootRemind.unref();
   }
   console.log('==============================================');
   console.log('  企业微信会议签到台 MeetingSign 已启动');

@@ -301,3 +301,315 @@ test('完整业务闭环：全员建会、权限边界、动态二维码防代�
   assert.equal(restoreRes.status, 200);
   assert.equal(restoreRes.json.meta.theme, 'warm-pine');
 });
+
+test('企微通知闭环：建会立即通知、临近开会防连弹、会前5分钟自动提醒与改期重置', async () => {
+  const mockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ms-wecom-notify-test-'));
+  let mockChild = null;
+  try {
+    for (const name of ['server.js', 'lib', 'public']) {
+      fs.cpSync(path.join(ROOT, name), path.join(mockDir, name), { recursive: true });
+    }
+    const logPath = path.join(mockDir, 'wecom-sent.jsonl');
+    const failFlagPath = path.join(mockDir, 'wecom-fail.flag');
+    const mockScriptPath = path.join(mockDir, 'wecom-https-stub.js');
+
+    // 写入测试用企微配置
+    fs.writeFileSync(path.join(mockDir, 'config.json'), JSON.stringify({
+      auth: { defaultPassword: 'ms@123456' },
+      wecom: {
+        corpId: 'wwTestCorp',
+        agentId: '1000009',
+        secret: 'testSecretValue',
+        publicBase: 'https://sign.test.local'
+      }
+    }), 'utf8');
+
+    // 仅测试进程通过 --require 拦截企微 HTTPS 请求，记录真实发送内容
+    fs.writeFileSync(mockScriptPath, `
+      'use strict';
+      const https = require('https');
+      const fs = require('fs');
+      const logPath = process.env.WECOM_MOCK_LOG;
+      const failFlag = process.env.WECOM_MOCK_FAIL_FLAG;
+      function makeRes(obj) {
+        const text = JSON.stringify(obj);
+        return {
+          on(ev, fn) {
+            if (ev === 'data') fn(text);
+            if (ev === 'end') fn();
+          }
+        };
+      }
+      function makeReq(onEnd) {
+        const chunks = [];
+        return {
+          write(c) { chunks.push(String(c)); },
+          end() { if (onEnd) onEnd(chunks.join('')); },
+          on() {},
+          setTimeout() { return this; }
+        };
+      }
+      https.get = (url, cb) => {
+        const u = String(url);
+        if (u.includes('/cgi-bin/gettoken')) {
+          queueMicrotask(() => cb(makeRes({ errcode: 0, access_token: 'mock_tok', expires_in: 7200 })));
+        } else {
+          queueMicrotask(() => cb(makeRes({ errcode: 0 })));
+        }
+        return makeReq();
+      };
+      https.request = (opts, cb) => {
+        return makeReq((raw) => {
+          let body = null;
+          try { body = JSON.parse(raw); } catch { body = raw; }
+          if (String(opts.path || '').includes('/cgi-bin/message/send')) {
+            if (failFlag && fs.existsSync(failFlag)) {
+              queueMicrotask(() => cb(makeRes({ errcode: 60020, errmsg: 'not allow to access from your ip' })));
+              return;
+            }
+            fs.appendFileSync(logPath, JSON.stringify({ at: Date.now(), body }) + '\\n', 'utf8');
+          }
+          queueMicrotask(() => cb(makeRes({ errcode: 0, errmsg: 'ok' })));
+        });
+      };
+    `, 'utf8');
+
+    const port = await freePort();
+    const mockBase = `http://127.0.0.1:${port}`;
+    mockChild = spawn(process.execPath, ['--require', mockScriptPath, 'server.js'], {
+      cwd: mockDir,
+      env: {
+        ...process.env,
+        PORT: String(port),
+        MEETINGSIGN_REMIND_POLL_MS: '250',
+        WECOM_MOCK_LOG: logPath,
+        WECOM_MOCK_FAIL_FLAG: failFlagPath
+      },
+      stdio: 'ignore'
+    });
+
+    const mApi = async (method, pathname, { body, cookie } = {}) => {
+      const headers = {};
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
+      if (cookie) headers.Cookie = cookie;
+      const res = await fetch(mockBase + pathname, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body)
+      });
+      const text = await res.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch { json = null; }
+      const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+      return { status: res.status, json, text, setCookie: setCookies.join(';') };
+    };
+
+    const readSent = () => {
+      if (!fs.existsSync(logPath)) return [];
+      return fs.readFileSync(logPath, 'utf8')
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .map((line) => JSON.parse(line).body);
+    };
+
+    let ready = false;
+    for (let i = 0; i < 60; i += 1) {
+      try {
+        const r = await mApi('GET', '/healthz');
+        if (r.status === 200) { ready = true; break; }
+      } catch { /* wait */ }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.ok(ready, 'wecom mock server did not become ready');
+
+    const loginRes = await mApi('POST', '/api/auth/login', { body: { username: '管理员', password: 'ms@123456' } });
+    assert.equal(loginRes.status, 200);
+    const cookie = sessionCookie(loginRes.setCookie);
+
+    const u1 = (await mApi('POST', '/api/users', { cookie, body: { name: '张三', wecomUserId: 'zhangsan' } })).json.user;
+    const u2 = (await mApi('POST', '/api/users', { cookie, body: { name: '李四', wecomUserId: 'lisi' } })).json.user;
+    const u3 = (await mApi('POST', '/api/users', { cookie, body: { name: '王五', wecomUserId: 'wangwu' } })).json.user;
+    const uNoWecom = (await mApi('POST', '/api/users', { cookie, body: { name: '本地成员' } })).json.user;
+
+    const toBeijingParts = (ms) => {
+      const d = new Date(ms + 8 * 3600 * 1000);
+      const p = (n) => String(n).padStart(2, '0');
+      return {
+        date: `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`,
+        time: `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`
+      };
+    };
+
+    // 1. 远期会议：发起并勾选通知，立即推送给应到人员+纪要人（去重、跳过未绑企微成员）
+    const tomorrow = toBeijingParts(Date.now() + 24 * 3600 * 1000).date;
+    const farRes = await mApi('POST', '/api/meetings', {
+      cookie,
+      body: {
+        title: '季度复盘会',
+        date: tomorrow,
+        startTime: '14:00',
+        endTime: '15:00',
+        location: '一号会议室',
+        expectedUserIds: [u1.id, uNoWecom.id],
+        recorderIds: [u1.id, u2.id],
+        notifyOnCreate: true,
+        remindBeforeMinutes: 5
+      }
+    });
+    assert.equal(farRes.status, 200, farRes.text);
+    assert.equal(farRes.json.notifyResult.sent, true);
+    assert.equal(farRes.json.notifyResult.sentCount, 2);
+    assert.equal(farRes.json.meeting.remindBeforeMinutes, 5);
+    let sent = readSent();
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].touser, 'zhangsan|lisi');
+    assert.equal(sent[0].msgtype, 'textcard');
+    assert.equal(sent[0].textcard.title, '新会议通知：季度复盘会');
+    assert.ok(sent[0].textcard.url.includes(farRes.json.meeting.id));
+
+    // 2. 无绑定企微目标时建会成功且跳过发送
+    const noTargetRes = await mApi('POST', '/api/meetings', {
+      cookie,
+      body: {
+        title: '开放式分享会',
+        date: tomorrow,
+        startTime: '16:00',
+        endTime: '17:00',
+        expectedUserIds: [uNoWecom.id],
+        notifyOnCreate: true
+      }
+    });
+    assert.equal(noTargetRes.status, 200);
+    assert.equal(noTargetRes.json.notifyResult.sent, false);
+    assert.equal(noTargetRes.json.notifyResult.skippedReason, 'no_targets');
+    assert.equal(readSent().length, 1);
+
+    // 3. 企微发送报错时不阻塞会议创建，返回可读错误
+    fs.writeFileSync(failFlagPath, '1', 'utf8');
+    const failNotifyRes = await mApi('POST', '/api/meetings', {
+      cookie,
+      body: {
+        title: '容错测试会',
+        date: tomorrow,
+        startTime: '17:00',
+        endTime: '18:00',
+        expectedUserIds: [u1.id],
+        notifyOnCreate: true
+      }
+    });
+    fs.unlinkSync(failFlagPath);
+    assert.equal(failNotifyRes.status, 200);
+    assert.equal(failNotifyRes.json.notifyResult.sent, false);
+    assert.ok(failNotifyRes.json.notifyResult.error.includes('60020'));
+
+    // 4. 会前 5 分钟自动提醒：距离开始约 3 分钟、不勾建会通知，且 u1 提前签到 -> 后台只提醒未到的 u2/u3，且不重复发；改时间后可再次触发
+    const nowBj = toBeijingParts(Date.now());
+    if (nowBj.time < '23:50') {
+      const start3 = toBeijingParts(Date.now() + 3 * 60 * 1000);
+      const end30 = toBeijingParts(Date.now() + 30 * 60 * 1000);
+      const safeEnd = end30.date === start3.date && end30.time > start3.time ? end30.time : '23:59';
+
+      const preRes = await mApi('POST', '/api/meetings', {
+        cookie,
+        body: {
+          title: '会前提醒测试会',
+          date: start3.date,
+          startTime: start3.time,
+          endTime: safeEnd,
+          expectedUserIds: [u1.id, u2.id],
+          recorderIds: [u3.id],
+          notifyOnCreate: false,
+          remindBeforeMinutes: 5
+        }
+      });
+      assert.equal(preRes.status, 200, preRes.text);
+      const preId = preRes.json.meeting.id;
+
+      // 立刻给 u1 人工补签，这样后台触发时不应提醒 u1
+      const signU1 = await mApi('POST', `/api/meetings/${preId}/checkins/manual`, {
+        cookie,
+        body: { userId: u1.id, status: 'manual' }
+      });
+      assert.equal(signU1.status, 200);
+
+      // 等待后台 250ms 调度器自动发送会前提醒
+      let preMsg = null;
+      for (let i = 0; i < 20; i += 1) {
+        const list = readSent();
+        preMsg = list.find((item) => item.textcard && item.textcard.title === '会议即将开始：会前提醒测试会');
+        if (preMsg) break;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      assert.ok(preMsg, 'expected automatic pre-start reminder to be sent');
+      assert.equal(preMsg.touser, 'lisi|wangwu');
+      assert.ok(preMsg.textcard.description.includes('距离会议开始还有'));
+
+      // 多等几个轮询周期，确认不会重复发送
+      const countAfterFirst = readSent().length;
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      assert.equal(readSent().length, countAfterFirst);
+
+      // 5. 临近 3 分钟建会且勾选 notifyOnCreate -> 立即发出并合并会前提醒，后续不连弹
+      const mergedRes = await mApi('POST', '/api/meetings', {
+        cookie,
+        body: {
+          title: '紧急临时会',
+          date: start3.date,
+          startTime: start3.time,
+          endTime: safeEnd,
+          expectedUserIds: [u1.id],
+          notifyOnCreate: true,
+          remindBeforeMinutes: 5
+        }
+      });
+      assert.equal(mergedRes.status, 200);
+      assert.equal(mergedRes.json.notifyResult.sent, true);
+      assert.equal(mergedRes.json.notifyResult.mergedPreStartReminder, true);
+      const countAfterMerged = readSent().length;
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      assert.equal(readSent().length, countAfterMerged, 'should not double-send pre-start reminder right after imminent invite');
+
+      // 6. 调整 preRes 的开始时间（改到 4 分钟后）后，应重置提醒标记并重新触发一次
+      const start4 = toBeijingParts(Date.now() + 4 * 60 * 1000);
+      if (start4.date === start3.date && start4.time !== start3.time && start4.time < safeEnd) {
+        const patchRes = await mApi('PATCH', `/api/meetings/${preId}`, {
+          cookie,
+          body: {
+            title: '会前提醒测试会',
+            date: start4.date,
+            startTime: start4.time,
+            endTime: safeEnd,
+            expectedUserIds: [u1.id, u2.id],
+            recorderIds: [u3.id],
+            remindBeforeMinutes: 5
+          }
+        });
+        assert.equal(patchRes.status, 200);
+        assert.equal(patchRes.json.meeting.preStartRemindedAt, 0);
+
+        let countRescheduled = 0;
+        for (let i = 0; i < 20; i += 1) {
+          countRescheduled = readSent().filter((item) => item.textcard && item.textcard.title === '会议即将开始：会前提醒测试会').length;
+          if (countRescheduled >= 2) break;
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
+        assert.equal(countRescheduled, 2, 'rescheduled meeting should re-send pre-start reminder');
+      }
+
+      // 核对审计日志已记录 wecom.notify.invite 与 wecom.notify.prestart
+      const bootAfter = await mApi('GET', '/api/bootstrap', { cookie });
+      const actions = (bootAfter.json.auditLogs || []).map((a) => a.action);
+      assert.ok(actions.includes('wecom.notify.invite'));
+      assert.ok(actions.includes('wecom.notify.prestart'));
+    }
+  } finally {
+    if (mockChild && mockChild.exitCode === null) {
+      mockChild.kill();
+      await Promise.race([
+        new Promise((resolve) => mockChild.once('exit', resolve)),
+        new Promise((resolve) => setTimeout(resolve, 2000))
+      ]);
+    }
+    fs.rmSync(mockDir, { recursive: true, force: true });
+  }
+});
