@@ -28,12 +28,22 @@ test('cleanMeetingInput 校验必填字段并规整配置', () => {
   assert.equal(ok.meeting.allowWalkIn, true);
 });
 
-test('canManageMeeting 权限边界：管理员、发起人、指定纪要人可管，普通成员不可管', () => {
+test('canManageMeeting 与 canManageMinutes 权限边界：纪要人仅能管纪要，不能改会议/签到', () => {
   const m = { id: 'm_1', organizerId: 'u_org', recorderIds: ['u_rec'] };
-  assert.equal(meetings.canManageMeeting({ id: 'u_admin', role: 'admin' }, m), true);
-  assert.equal(meetings.canManageMeeting({ id: 'u_org', role: 'member' }, m), true);
-  assert.equal(meetings.canManageMeeting({ id: 'u_rec', role: 'member' }, m), true);
-  assert.equal(meetings.canManageMeeting({ id: 'u_other', role: 'member' }, m), false);
+  const admin = { id: 'u_admin', role: 'admin' };
+  const org = { id: 'u_org', role: 'member' };
+  const rec = { id: 'u_rec', role: 'member' };
+  const other = { id: 'u_other', role: 'member' };
+
+  assert.equal(meetings.canManageMeeting(admin, m), true);
+  assert.equal(meetings.canManageMeeting(org, m), true);
+  assert.equal(meetings.canManageMeeting(rec, m), false);
+  assert.equal(meetings.canManageMeeting(other, m), false);
+
+  assert.equal(meetings.canManageMinutes(admin, m), true);
+  assert.equal(meetings.canManageMinutes(org, m), true);
+  assert.equal(meetings.canManageMinutes(rec, m), true);
+  assert.equal(meetings.canManageMinutes(other, m), false);
 });
 
 test('动态二维码令牌防伪、允许单周期宽限、超时与跨会议失效', () => {
@@ -117,10 +127,14 @@ test('computeMeetingStats 与 buildCheckinCsv 准确计算统计与防 CSV 注�
 });
 
 test('sanitizeMeeting 与 sanitizeUser 严格脱敏 qrSecret 和 passwordHash', () => {
-  const m = { id: 'm_1', title: 'T', date: '2026-12-07', startTime: '09:00', endTime: '10:00', organizerId: 'u_1', qrSecret: 'secret1234567890', checkins: [] };
+  const m = { id: 'm_1', title: 'T', date: '2026-12-07', startTime: '09:00', endTime: '10:00', organizerId: 'u_1', recorderIds: ['u_rec'], qrSecret: 'secret1234567890', checkins: [] };
   const s = meetings.sanitizeMeeting(m, { id: 'u_2', role: 'member' }, []);
   assert.equal(s.qrSecret, undefined);
   assert.equal(s.canManage, false);
+  assert.equal(s.canManageMinutes, false);
+  const sRec = meetings.sanitizeMeeting(m, { id: 'u_rec', role: 'member' }, []);
+  assert.equal(sRec.canManage, false);
+  assert.equal(sRec.canManageMinutes, true);
   const u = meetings.sanitizeUser({ id: 'u_1', name: 'A', passwordHash: { salt: 'x', hash: 'y' } });
   assert.equal(u.passwordHash, undefined);
 });

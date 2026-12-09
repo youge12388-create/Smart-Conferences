@@ -718,7 +718,7 @@
 
       const primaryAction = hasMin
         ? `<button type="button" class="btn btn-soft btn-sm" data-open-minutes="${esc(m.id)}">${icon('file')}<span>${esc(t('viewMinutes'))}${attCount ? ` (${attCount})` : ''}</span></button>`
-        : (m.canManage
+        : (m.canManageMinutes
           ? `<button type="button" class="btn btn-amber btn-sm" data-open-minutes="${esc(m.id)}">${icon('edit')}<span>${esc(t('uploadMinutes'))}</span></button>`
           : '');
 
@@ -1569,7 +1569,7 @@
         extra.push(`<button type="button" class="btn btn-ghost btn-sm" data-wecom-notify="remind">${icon('bell')}<span>${esc(t('notifyAbsentBtn'))}</span></button>`);
       }
     }
-    if (state.detailTab === 'minutes' && m.canManage && state.wecomEnabled && st.minutesUploaded) {
+    if (state.detailTab === 'minutes' && m.canManageMinutes && state.wecomEnabled && st.minutesUploaded) {
       extra.push(`<button type="button" class="btn btn-soft btn-sm" data-wecom-notify="minutes">${icon('send')}<span>${esc(t('notifyMinutesBtn'))}</span></button>`);
     }
     $('detailTabExtraActions').innerHTML = extra.join('');
@@ -1673,7 +1673,7 @@
       ? t('minutesUpdatedBy', { name: min.updatedByName || '-', time: formatDateTime(min.updatedAt) })
       : '';
 
-    $('minutesEditToggleBtn').classList.toggle('hidden', !m.canManage || state.minutesEditing);
+    $('minutesEditToggleBtn').classList.toggle('hidden', !m.canManageMinutes || state.minutesEditing);
     $('minutesReadonly').classList.toggle('hidden', state.minutesEditing);
     $('minutesEditorWrap').classList.toggle('hidden', !state.minutesEditing);
 
@@ -1684,7 +1684,7 @@
       $('minutesReadonly').classList.toggle('muted', !(min.content && min.content.trim()));
     }
 
-    $('minutesDropzone').classList.toggle('hidden', !m.canManage);
+    $('minutesDropzone').classList.toggle('hidden', !m.canManageMinutes);
     const files = min.attachments || [];
     const listEl = $('minutesFileList');
     const emptyEl = $('minutesFileEmpty');
@@ -1708,7 +1708,7 @@
             <div class="file-actions">
               ${canPreviewExt(f.originalName) ? `<a class="btn btn-soft btn-sm" href="${baseFileUrl}?inline=1" target="_blank" rel="noopener">${esc(t('preview'))}</a>` : ''}
               <a class="btn btn-ghost btn-sm" href="${baseFileUrl}">${esc(t('download'))}</a>
-              ${m.canManage ? `<button type="button" class="btn btn-danger btn-sm" data-del-file="${esc(f.id)}" data-del-fname="${esc(f.originalName)}">${esc(t('delete'))}</button>` : ''}
+              ${m.canManageMinutes ? `<button type="button" class="btn btn-danger btn-sm" data-del-file="${esc(f.id)}" data-del-fname="${esc(f.originalName)}">${esc(t('delete'))}</button>` : ''}
             </div>
           </div>
         `;
@@ -1718,7 +1718,7 @@
 
   async function uploadMinuteFiles(fileList) {
     const m = currentDetailMeeting();
-    if (!m || !m.canManage || !fileList || !fileList.length) return;
+    if (!m || !m.canManageMinutes || !fileList || !fileList.length) return;
     const dropText = $('minutesDropText');
     for (const file of Array.from(fileList)) {
       dropText.textContent = t('minutesUploading', { name: file.name });

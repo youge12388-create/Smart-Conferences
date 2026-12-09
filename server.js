@@ -1536,7 +1536,7 @@ async function handleApi(req, res, url) {
       if (method === 'PUT' && parts.length === 4 && parts[3] === 'minutes') {
         const authRes = requireUser(req);
         if (authRes.error) return send(res, authRes.status, { error: authRes.error });
-        if (!meetings.canManageMeeting(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
+        if (!meetings.canManageMinutes(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
         const body = await readJsonBody(req);
         const content = String(body.content || '').slice(0, 100000);
         const now = Date.now();
@@ -1555,7 +1555,7 @@ async function handleApi(req, res, url) {
       if (method === 'POST' && parts.length === 5 && parts[3] === 'minutes' && parts[4] === 'files') {
         const authRes = requireUser(req);
         if (authRes.error) return send(res, authRes.status, { error: authRes.error });
-        if (!meetings.canManageMeeting(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
+        if (!meetings.canManageMinutes(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
         let rawName = '';
         try {
           rawName = decodeURIComponent(String(req.headers['x-file-name'] || ''));
@@ -1602,7 +1602,7 @@ async function handleApi(req, res, url) {
       if (method === 'DELETE' && parts.length === 6 && parts[3] === 'minutes' && parts[4] === 'files') {
         const authRes = requireUser(req);
         if (authRes.error) return send(res, authRes.status, { error: authRes.error });
-        if (!meetings.canManageMeeting(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
+        if (!meetings.canManageMinutes(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
         const idx = (m.minutes.attachments || []).findIndex((a) => a.id === parts[5]);
         if (idx < 0) return send(res, 404, { error: 'file not found' });
         const [removed] = m.minutes.attachments.splice(idx, 1);
@@ -1621,10 +1621,13 @@ async function handleApi(req, res, url) {
       if (method === 'POST' && parts.length === 4 && parts[3] === 'notify') {
         const authRes = requireUser(req);
         if (authRes.error) return send(res, authRes.status, { error: authRes.error });
-        if (!meetings.canManageMeeting(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
-        if (!wecom.isConfigured()) return send(res, 400, { error: 'wecom not configured' });
         const body = await readJsonBody(req);
         const kind = body.kind === 'minutes' ? 'minutes' : 'remind';
+        const allowed = kind === 'minutes'
+          ? meetings.canManageMinutes(authRes.user, m)
+          : meetings.canManageMeeting(authRes.user, m);
+        if (!allowed) return send(res, 403, { error: 'permission denied' });
+        if (!wecom.isConfigured()) return send(res, 400, { error: 'wecom not configured' });
         const stats = meetings.computeMeetingStats(m, store.users);
         const base = getPublicBase(req);
 

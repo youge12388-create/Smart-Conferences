@@ -141,6 +141,7 @@ test('完整业务闭环：全员建会、权限边界、动态二维码防代�
   assert.equal(createRes.status, 200, createRes.text);
   const meetingId = createRes.json.meeting.id;
   assert.equal(createRes.json.meeting.canManage, true);
+  assert.equal(createRes.json.meeting.canManageMinutes, true);
   assert.equal(createRes.json.meeting.qrSecret, undefined);
 
   // 2. 权限边界校验：普通参会人 Carol 无权打开投屏码、无权改会议、无权传纪要
@@ -148,8 +149,23 @@ test('完整业务闭环：全员建会、权限边界、动态二维码防代�
   assert.equal((await api('PUT', `/api/meetings/${meetingId}/minutes`, { cookie: carol.cookie, body: { content: '越权修改' } })).status, 403);
   assert.equal((await api('POST', `/api/meetings/${meetingId}/checkins/manual`, { cookie: carol.cookie, body: { userId: aliceId, status: 'manual' } })).status, 403);
 
-  // 3. 指定纪要人 Bob 有权拉取二维码 SVG 与动态 token
-  const qrRes = await api('GET', `/api/meetings/${meetingId}/qr`, { cookie: bob.cookie });
+  // 2.5 指定纪要人 Bob：仅可操作纪要与纪要通知，无权修改/删除会议、开关签到、拉取/重置签到码、补签或发送签到提醒
+  const bobDetail = await api('GET', `/api/meetings/${meetingId}`, { cookie: bob.cookie });
+  assert.equal(bobDetail.status, 200);
+  assert.equal(bobDetail.json.meeting.canManage, false);
+  assert.equal(bobDetail.json.meeting.canManageMinutes, true);
+  assert.equal((await api('PATCH', `/api/meetings/${meetingId}`, { cookie: bob.cookie, body: { title: '纪要人尝试改名' } })).status, 403);
+  assert.equal((await api('DELETE', `/api/meetings/${meetingId}`, { cookie: bob.cookie })).status, 403);
+  assert.equal((await api('PATCH', `/api/meetings/${meetingId}/status`, { cookie: bob.cookie, body: { checkinStatus: 'paused' } })).status, 403);
+  assert.equal((await api('GET', `/api/meetings/${meetingId}/qr`, { cookie: bob.cookie })).status, 403);
+  assert.equal((await api('POST', `/api/meetings/${meetingId}/qr/rotate`, { cookie: bob.cookie })).status, 403);
+  assert.equal((await api('POST', `/api/meetings/${meetingId}/checkins/manual`, { cookie: bob.cookie, body: { userId: aliceId, status: 'manual' } })).status, 403);
+  assert.equal((await api('POST', `/api/meetings/${meetingId}/notify`, { cookie: bob.cookie, body: { kind: 'remind' } })).status, 403);
+  // 纪要归档通知允许纪要人通过权限校验（未配置企微时返回 400 而非 403）
+  assert.equal((await api('POST', `/api/meetings/${meetingId}/notify`, { cookie: bob.cookie, body: { kind: 'minutes' } })).status, 400);
+
+  // 3. 发起人 Alice 有权拉取二维码 SVG 与动态 token
+  const qrRes = await api('GET', `/api/meetings/${meetingId}/qr`, { cookie: alice.cookie });
   assert.equal(qrRes.status, 200, qrRes.text);
   assert.ok(qrRes.json.svg.includes('<svg '));
   assert.ok(qrRes.json.token.startsWith('d.'));
@@ -180,8 +196,8 @@ test('完整业务闭环：全员建会、权限边界、动态二维码防代�
   assert.equal(carolDup.json.alreadyCheckedIn, true);
   assert.equal(carolDup.json.stats.presentCount, 1);
 
-  // 7. Bob 重置二维码后，旧 token 立刻失效，新 token 正常生效
-  const rotateRes = await api('POST', `/api/meetings/${meetingId}/qr/rotate`, { cookie: bob.cookie });
+  // 7. 发起人 Alice 重置二维码后，旧 token 立刻失效，新 token 正常生效
+  const rotateRes = await api('POST', `/api/meetings/${meetingId}/qr/rotate`, { cookie: alice.cookie });
   assert.equal(rotateRes.status, 200);
   assert.notEqual(rotateRes.json.token, validToken);
   const oldTokenTry = await api('POST', `/api/checkin/${meetingId}`, { cookie: alice.cookie, body: { token: validToken } });
@@ -200,11 +216,13 @@ test('完整业务闭环：全员建会、权限边界、动态二维码防代�
   assert.equal(leaveRes.json.meeting.stats.absentCount, 0);
 
   const guestRes = await api('POST', `/api/meetings/${meetingId}/checkins/manual`, {
-    cookie: bob.cookie,
+    cookie: alice.cookie,
     body: { isGuest: true, name: '外部顾问陈先生', department: '咨询公司', status: 'manual', note: '特邀' }
   });
   assert.equal(guestRes.status, 200);
   assert.equal(guestRes.json.meeting.stats.guestCount, 1);
+  // 纪要负责人 Bob 无权撤销签到记录
+  assert.equal((await api('DELETE', `/api/meetings/${meetingId}/checkins/${guestRes.json.record.id}`, { cookie: bob.cookie })).status, 403);
 
   // 9. 截止签到后阻止扫码
   const closeRes = await api('PATCH', `/api/meetings/${meetingId}/status`, { cookie: alice.cookie, body: { checkinStatus: 'closed' } });
