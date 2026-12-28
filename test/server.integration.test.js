@@ -90,6 +90,7 @@ test('静态页面、健康检查与未登录边界', async () => {
   assert.equal((await api('GET', '/')).status, 200);
   assert.equal((await api('GET', '/screen')).status, 200);
   assert.equal((await api('GET', '/checkin')).status, 200);
+  assert.equal((await api('GET', '/feedback')).status, 200);
 
   const boot = await api('GET', '/api/bootstrap');
   assert.equal(boot.status, 200);
@@ -620,6 +621,393 @@ test('企微通知闭环：建会立即通知、临近开会防连弹、会前5�
       assert.ok(actions.includes('wecom.notify.invite'));
       assert.ok(actions.includes('wecom.notify.prestart'));
     }
+  } finally {
+    if (mockChild && mockChild.exitCode === null) {
+      mockChild.kill();
+      await Promise.race([
+        new Promise((resolve) => mockChild.once('exit', resolve)),
+        new Promise((resolve) => setTimeout(resolve, 2000))
+      ]);
+    }
+    fs.rmSync(mockDir, { recursive: true, force: true });
+  }
+});
+
+test('培训反馈核心闭环：三角色权限隔离、匿名与管理员合规追溯、1次修改上限与导出CSV', async () => {
+  const admin = await loginAs('管理员');
+  const orgRes = await api('POST', '/api/users', { cookie: admin.cookie, body: { name: '培训发起人', nameEn: 'OrgA', department: '培训中心' } });
+  const ownerRes = await api('POST', '/api/users', { cookie: admin.cookie, body: { name: '培训负责人小赵', nameEn: 'TrainerZhao', department: 'HR' } });
+  const trainee1Res = await api('POST', '/api/users', { cookie: admin.cookie, body: { name: '学员小钱', nameEn: 'TraineeQian', department: '研发部' } });
+  const trainee2Res = await api('POST', '/api/users', { cookie: admin.cookie, body: { name: '学员小孙', nameEn: 'TraineeSun', department: '产品部' } });
+  const org = await loginAs('OrgA');
+  const owner = await loginAs('TrainerZhao');
+  const trainee1 = await loginAs('TraineeQian');
+  const trainee2 = await loginAs('TraineeSun');
+
+  // 普通会议不允许调用培训反馈接口
+  const regRes = await api('POST', '/api/meetings', {
+    cookie: org.cookie,
+    body: { title: '普通例会', date: '2026-12-20', startTime: '09:00', endTime: '10:00' }
+  });
+  assert.equal(regRes.status, 200);
+  const regId = regRes.json.meeting.id;
+  assert.equal((await api('GET', `/api/feedback/${regId}/info`, { cookie: trainee1.cookie })).status, 400);
+
+  // 创建匿名培训会议
+  const trRes = await api('POST', '/api/meetings', {
+    cookie: org.cookie,
+    body: {
+      title: '年度数据安全培训',
+      meetingType: 'training',
+      date: '2026-12-20',
+      startTime: '14:00',
+      endTime: '16:00',
+      location: '培训教室 A',
+      hostName: '周老师',
+      expectedUserIds: [trainee1Res.json.user.id, trainee2Res.json.user.id],
+      trainingOwnerIds: [ownerRes.json.user.id],
+      feedbackAnonymous: true
+    }
+  });
+  assert.equal(trRes.status, 200, trRes.text);
+  const trId = trRes.json.meeting.id;
+  assert.equal(trRes.json.meeting.meetingType, 'training');
+  assert.equal(trRes.json.meeting.feedbackAnonymous, true);
+
+  // 学员1 提交默认 5 星满分反馈
+  const sub1 = await api('POST', `/api/feedback/${trId}`, {
+    cookie: trainee1.cookie,
+    body: { overall: 5, contentScore: 5, instructorScore: 5, organizationScore: 5, takeaways: '学会了防钓鱼识别', suggestions: '' }
+  });
+  assert.equal(sub1.status, 200, sub1.text);
+  assert.equal(sub1.json.isEdit, false);
+  assert.equal(sub1.json.canEdit, true);
+
+  // 学员1 允许修改 1 次，修改后锁定
+  const edit1 = await api('POST', `/api/feedback/${trId}`, {
+    cookie: trainee1.cookie,
+    body: { overall: 4, contentScore: 5, instructorScore: 4, organizationScore: 4, takeaways: '案例很清晰', suggestions: '=HYPERLINK("bad") 建议加分组演练' }
+  });
+  assert.equal(edit1.status, 200, edit1.text);
+  assert.equal(edit1.json.isEdit, true);
+  assert.equal(edit1.json.canEdit, false);
+  assert.equal(edit1.json.editLockedReason, 'edit_limit_reached');
+
+  // 学员1 第 2 次修改被拒绝
+  const edit2 = await api('POST', `/api/feedback/${trId}`, {
+    cookie: trainee1.cookie,
+    body: { overall: 3, contentScore: 3, instructorScore: 3, organizationScore: 3 }
+  });
+  assert.equal(edit2.status, 400);
+  assert.equal(edit2.json.code, 'edit_limit_reached');
+
+  // 权限隔离验证 1：普通参会人(学员2) 看不到任何汇总均分或他人明细，也无权导出 CSV
+  const t2Detail = await api('GET', `/api/meetings/${trId}`, { cookie: trainee2.cookie });
+  assert.equal(t2Detail.status, 200);
+  assert.equal(t2Detail.json.meeting.canManageFeedback, false);
+  assert.equal(t2Detail.json.meeting.feedbackSummary, null);
+  assert.equal(t2Detail.json.meeting.feedbackResponses, null);
+  assert.equal((await api('GET', `/api/meetings/${trId}/feedback/export.csv`, { cookie: trainee2.cookie })).status, 403);
+
+  // 权限隔离验证 2：培训负责人看到汇总与匿名明细，但看不到姓名，且调用合规追溯接口返回 403
+  const ownerDetail = await api('GET', `/api/meetings/${trId}`, { cookie: owner.cookie });
+  assert.equal(ownerDetail.status, 200);
+  assert.equal(ownerDetail.json.meeting.canManageFeedback, true);
+  assert.equal(ownerDetail.json.meeting.canRevealAnonymousFeedback, false);
+  assert.equal(ownerDetail.json.meeting.feedbackSummary.submittedCount, 1);
+  assert.equal(ownerDetail.json.meeting.feedbackSummary.avgOverall, 4);
+  assert.equal(ownerDetail.json.meeting.feedbackResponses[0].anonymous, true);
+  assert.equal(ownerDetail.json.meeting.feedbackResponses[0].userName, undefined);
+  assert.equal((await api('POST', `/api/meetings/${trId}/feedback/reveal`, { cookie: owner.cookie, body: {} })).status, 403);
+
+  // 培训负责人导出的匿名 CSV 不泄露真实姓名，且防公式注入
+  const ownerCsv = await api('GET', `/api/meetings/${trId}/feedback/export.csv?lang=zh&reveal=1`, { cookie: owner.cookie });
+  assert.equal(ownerCsv.status, 200);
+  assert.ok(ownerCsv.text.includes('匿名参会人'));
+  assert.ok(!ownerCsv.text.includes('学员小钱'));
+  assert.ok(ownerCsv.text.includes("'=HYPERLINK"));
+
+  // 权限隔离验证 3：仅系统管理员可合规查看实名并写入审计日志
+  const revealRes = await api('POST', `/api/meetings/${trId}/feedback/reveal`, { cookie: admin.cookie, body: {} });
+  assert.equal(revealRes.status, 200, revealRes.text);
+  assert.equal(revealRes.json.identities.length, 1);
+  assert.equal(revealRes.json.identities[0].userName, '学员小钱');
+
+  const adminCsvReveal = await api('GET', `/api/meetings/${trId}/feedback/export.csv?lang=zh&reveal=1`, { cookie: admin.cookie });
+  assert.equal(adminCsvReveal.status, 200);
+  assert.ok(adminCsvReveal.text.includes('学员小钱'));
+
+  const bootAdmin = await api('GET', '/api/bootstrap', { cookie: admin.cookie });
+  assert.ok((bootAdmin.json.auditLogs || []).some((a) => a.action === 'feedback.admin_reveal'));
+
+  // 清理测试创建的会议
+  await api('DELETE', `/api/meetings/${regId}`, { cookie: admin.cookie });
+  await api('DELETE', `/api/meetings/${trId}`, { cookie: admin.cookie });
+});
+
+test('培训反馈企微双向自动推送闭环：会后自动推参会人、全员交齐立刻汇总、超时自动汇总与催填重推', async () => {
+  const mockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ms-wecom-feedback-test-'));
+  let mockChild = null;
+  try {
+    for (const name of ['server.js', 'lib', 'public']) {
+      fs.cpSync(path.join(ROOT, name), path.join(mockDir, name), { recursive: true });
+    }
+    const logPath = path.join(mockDir, 'wecom-fb-sent.jsonl');
+    const mockScriptPath = path.join(mockDir, 'wecom-fb-stub.js');
+
+    fs.writeFileSync(path.join(mockDir, 'config.json'), JSON.stringify({
+      auth: { defaultPassword: 'ms@123456' },
+      wecom: {
+        corpId: 'wwFbCorp',
+        agentId: '1000010',
+        secret: 'testFbSecret',
+        publicBase: 'https://train.test.local'
+      }
+    }), 'utf8');
+
+    fs.writeFileSync(mockScriptPath, `
+      'use strict';
+      const https = require('https');
+      const fs = require('fs');
+      const logPath = process.env.WECOM_MOCK_LOG;
+      function makeRes(obj) {
+        const text = JSON.stringify(obj);
+        return {
+          on(ev, fn) {
+            if (ev === 'data') fn(text);
+            if (ev === 'end') fn();
+          }
+        };
+      }
+      function makeReq(onEnd) {
+        const chunks = [];
+        return {
+          write(c) { chunks.push(String(c)); },
+          end() { if (onEnd) onEnd(chunks.join('')); },
+          on() {},
+          setTimeout() { return this; }
+        };
+      }
+      https.get = (url, cb) => {
+        if (String(url).includes('/cgi-bin/gettoken')) {
+          queueMicrotask(() => cb(makeRes({ errcode: 0, access_token: 'fb_tok', expires_in: 7200 })));
+        } else {
+          queueMicrotask(() => cb(makeRes({ errcode: 0 })));
+        }
+        return makeReq();
+      };
+      https.request = (opts, cb) => {
+        return makeReq((raw) => {
+          let body = null;
+          try { body = JSON.parse(raw); } catch { body = raw; }
+          if (String(opts.path || '').includes('/cgi-bin/message/send')) {
+            fs.appendFileSync(logPath, JSON.stringify({ at: Date.now(), body }) + '\\n', 'utf8');
+          }
+          queueMicrotask(() => cb(makeRes({ errcode: 0, errmsg: 'ok' })));
+        });
+      };
+    `, 'utf8');
+
+    const port = await freePort();
+    const mockBase = `http://127.0.0.1:${port}`;
+    mockChild = spawn(process.execPath, ['--require', mockScriptPath, 'server.js'], {
+      cwd: mockDir,
+      env: {
+        ...process.env,
+        PORT: String(port),
+        MEETINGSIGN_REMIND_POLL_MS: '250',
+        MEETINGSIGN_FEEDBACK_SUMMARY_DELAY_MS: '1200',
+        WECOM_MOCK_LOG: logPath
+      },
+      stdio: 'ignore'
+    });
+
+    const mApi = async (method, pathname, { body, cookie } = {}) => {
+      const headers = {};
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
+      if (cookie) headers.Cookie = cookie;
+      const res = await fetch(mockBase + pathname, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body)
+      });
+      const text = await res.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch { json = null; }
+      const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+      return { status: res.status, json, text, setCookie: setCookies.join(';') };
+    };
+
+    const readSent = () => {
+      if (!fs.existsSync(logPath)) return [];
+      return fs.readFileSync(logPath, 'utf8')
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .map((line) => JSON.parse(line).body);
+    };
+
+    let ready = false;
+    for (let i = 0; i < 60; i += 1) {
+      try {
+        if ((await mApi('GET', '/healthz')).status === 200) { ready = true; break; }
+      } catch { /* wait */ }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.ok(ready, 'feedback mock server did not become ready');
+
+    const adminCookie = sessionCookie((await mApi('POST', '/api/auth/login', { body: { username: '管理员', password: 'ms@123456' } })).setCookie);
+    const u1 = (await mApi('POST', '/api/users', { cookie: adminCookie, body: { name: '张三', nameEn: 'u1', wecomUserId: 'wx_zs' } })).json.user;
+    const u2 = (await mApi('POST', '/api/users', { cookie: adminCookie, body: { name: '李四', nameEn: 'u2', wecomUserId: 'wx_ls' } })).json.user;
+    const owner = (await mApi('POST', '/api/users', { cookie: adminCookie, body: { name: '培训总监', nameEn: 'trlead', wecomUserId: 'wx_hr' } })).json.user;
+    const u1Cookie = sessionCookie((await mApi('POST', '/api/auth/login', { body: { username: 'u1', password: 'ms@123456' } })).setCookie);
+    const ownerCookie = sessionCookie((await mApi('POST', '/api/auth/login', { body: { username: 'trlead', password: 'ms@123456' } })).setCookie);
+
+    const toBj = (ms) => {
+      const d = new Date(ms + 8 * 3600 * 1000);
+      const p = (n) => String(n).padStart(2, '0');
+      return {
+        date: `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`,
+        time: `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`
+      };
+    };
+
+    // 构造刚结束 2 分钟的培训时间（若刚过午夜 00:05 前，改用 00:00-00:01）
+    const nowMs = Date.now();
+    const endBj = toBj(nowMs - 2 * 60 * 1000);
+    const startBj = toBj(nowMs - 62 * 60 * 1000);
+    const sameDay = startBj.date === endBj.date && startBj.time < endBj.time;
+    const trDate = endBj.date;
+    const trStart = sameDay ? startBj.time : '00:00';
+    const trEnd = sameDay ? endBj.time : (endBj.time > '00:00' ? endBj.time : '00:01');
+
+    // 场景 1：仅 u1 已签到 -> 结束时间自动推反馈邀请只给 u1；u1 提交后全员交齐立刻推匿名汇总卡给培训负责人，并锁定修改
+    const tr1 = await mApi('POST', '/api/meetings', {
+      cookie: adminCookie,
+      body: {
+        title: 'AI工具实战培训',
+        meetingType: 'training',
+        date: trDate,
+        startTime: trStart,
+        endTime: trEnd,
+        expectedUserIds: [u1.id, u2.id],
+        trainingOwnerIds: [owner.id],
+        feedbackAnonymous: true,
+        notifyOnCreate: false,
+        remindBeforeMinutes: 0
+      }
+    });
+    assert.equal(tr1.status, 200, tr1.text);
+    const tr1Id = tr1.json.meeting.id;
+
+    // 立即给 u1 补签（不签 u2），保证推反馈邀请优先仅发已签到人员
+    const signRes = await mApi('POST', `/api/meetings/${tr1Id}/checkins/manual`, {
+      cookie: adminCookie,
+      body: { userId: u1.id, status: 'manual' }
+    });
+    assert.equal(signRes.status, 200);
+
+    let inv1 = null;
+    for (let i = 0; i < 20; i += 1) {
+      inv1 = readSent().find((x) => x.textcard && x.textcard.title === '培训反馈邀请：AI工具实战培训');
+      if (inv1) break;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    assert.ok(inv1, 'expected auto feedback invite card after training endTime');
+    assert.equal(inv1.touser, 'wx_zs', 'should target checked-in attendee only');
+    assert.ok(inv1.textcard.url.includes(`/feedback?id=${tr1Id}`));
+
+    // u1 提交反馈 -> 目标人员(仅 u1)已全部交齐，立刻自动推送汇总卡给培训负责人 wx_hr
+    const submit1 = await mApi('POST', `/api/feedback/${tr1Id}`, {
+      cookie: u1Cookie,
+      body: { overall: 5, contentScore: 5, instructorScore: 4, organizationScore: 5, takeaways: '效率翻倍', suggestions: '多讲实操案例' }
+    });
+    assert.equal(submit1.status, 200, submit1.text);
+    assert.equal(submit1.json.summaryAutoSent, true);
+    assert.equal(submit1.json.canEdit, false);
+    assert.equal(submit1.json.editLockedReason, 'summary_sent');
+
+    const sum1 = readSent().find((x) => x.textcard && x.textcard.title === '培训反馈汇总：AI工具实战培训');
+    assert.ok(sum1, 'expected immediate summary push when all targets submitted');
+    assert.equal(sum1.touser, 'wx_hr');
+    assert.ok(sum1.textcard.description.includes('已全部收齐'));
+    assert.ok(sum1.textcard.description.includes('多讲实操案例'));
+    assert.ok(!sum1.textcard.description.includes('张三'), 'anonymous summary must not leak name');
+
+    // 汇总推送后，u1 再尝试修改必须被锁
+    const lockedEdit = await mApi('POST', `/api/feedback/${tr1Id}`, {
+      cookie: u1Cookie,
+      body: { overall: 3, contentScore: 3, instructorScore: 3, organizationScore: 3 }
+    });
+    assert.equal(lockedEdit.status, 400);
+    assert.equal(lockedEdit.json.code, 'summary_sent');
+
+    // 场景 2：0 人签到兜底应到名单 [u1, u2] -> 超时自动发汇总 -> 仍允许补填 -> 负责人可一键催填未交与重推最新汇总
+    const tr2 = await mApi('POST', '/api/meetings', {
+      cookie: adminCookie,
+      body: {
+        title: '销售沟通技巧培训',
+        meetingType: 'training',
+        date: trDate,
+        startTime: trStart,
+        endTime: trEnd,
+        expectedUserIds: [u1.id, u2.id],
+        trainingOwnerIds: [owner.id],
+        feedbackAnonymous: false,
+        notifyOnCreate: false,
+        remindBeforeMinutes: 0
+      }
+    });
+    assert.equal(tr2.status, 200, tr2.text);
+    const tr2Id = tr2.json.meeting.id;
+
+    let inv2 = null;
+    for (let i = 0; i < 20; i += 1) {
+      inv2 = readSent().find((x) => x.textcard && x.textcard.title === '培训反馈邀请：销售沟通技巧培训');
+      if (inv2) break;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    assert.ok(inv2, 'expected fallback invite to expected attendees when 0 checkins');
+    assert.equal(inv2.touser, 'wx_zs|wx_ls');
+
+    // 等待超时自动汇总（测试环境 1200ms）
+    let sum2 = null;
+    for (let i = 0; i < 25; i += 1) {
+      sum2 = readSent().find((x) => x.textcard && x.textcard.title === '培训反馈汇总：销售沟通技巧培训');
+      if (sum2) break;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    assert.ok(sum2, 'expected timeout auto-summary to training owner');
+    assert.equal(sum2.touser, 'wx_hr');
+    assert.ok(sum2.textcard.description.includes('满24小时汇总'));
+
+    // 超时发完汇总后，未交的 u1 仍可补填（不锁死）
+    const lateSubmit = await mApi('POST', `/api/feedback/${tr2Id}`, {
+      cookie: u1Cookie,
+      body: { overall: 4, contentScore: 4, instructorScore: 5, organizationScore: 4, suggestions: '补交反馈' }
+    });
+    assert.equal(lateSubmit.status, 200, lateSubmit.text);
+
+    // 培训负责人点击「企微催填未交」-> 只催未交的 u2，不打扰已交的 u1
+    const remindRes = await mApi('POST', `/api/meetings/${tr2Id}/notify`, {
+      cookie: ownerCookie,
+      body: { kind: 'feedback_remind' }
+    });
+    assert.equal(remindRes.status, 200, remindRes.text);
+    assert.equal(remindRes.json.sentCount, 1);
+    const remindCard = readSent().find((x) => x.textcard && x.textcard.title === '培训反馈催填：销售沟通技巧培训');
+    assert.ok(remindCard);
+    assert.equal(remindCard.touser, 'wx_ls');
+
+    // 培训负责人点击「重推最新汇总」-> 再次向 wx_hr 推带实名与最新 1/2 进度的汇总卡片
+    const repushRes = await mApi('POST', `/api/meetings/${tr2Id}/notify`, {
+      cookie: ownerCookie,
+      body: { kind: 'feedback_summary' }
+    });
+    assert.equal(repushRes.status, 200, repushRes.text);
+    const allSum2 = readSent().filter((x) => x.textcard && x.textcard.title === '培训反馈汇总：销售沟通技巧培训');
+    assert.equal(allSum2.length, 2);
+    assert.ok(allSum2[1].textcard.description.includes('已回收 1/2 份'));
+    assert.ok(allSum2[1].textcard.description.includes('张三：补交反馈'));
   } finally {
     if (mockChild && mockChild.exitCode === null) {
       mockChild.kill();

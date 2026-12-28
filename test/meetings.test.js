@@ -339,3 +339,191 @@ test('buildMeetingInviteCard 与 buildPreStartReminderCard 生成安全且区分
   assert.ok(preStart.buttonText.length <= 4);
   assert.notEqual(preStart.title, normalInvite.title);
 });
+
+test('培训会议字段校验、权限边界与目标受众兜底逻辑', () => {
+  const tr = meetings.cleanMeetingInput({
+    title: '新员工合规培训',
+    meetingType: 'training',
+    date: '2026-12-08',
+    startTime: '14:00',
+    endTime: '16:00',
+    trainingOwnerIds: ['u_tr', 'u_tr'],
+    feedbackAnonymous: true
+  });
+  assert.equal(tr.error, undefined);
+  assert.equal(tr.meeting.meetingType, 'training');
+  assert.deepEqual(tr.meeting.trainingOwnerIds, ['u_tr']);
+  assert.equal(tr.meeting.feedbackAnonymous, true);
+
+  // 普通会议自动忽略培训专属配置
+  const reg = meetings.cleanMeetingInput({
+    title: '普通周会',
+    meetingType: 'regular',
+    date: '2026-12-08',
+    startTime: '14:00',
+    endTime: '15:00',
+    trainingOwnerIds: ['u_tr'],
+    feedbackAnonymous: true
+  });
+  assert.equal(reg.meeting.meetingType, 'regular');
+  assert.deepEqual(reg.meeting.trainingOwnerIds, []);
+  assert.equal(reg.meeting.feedbackAnonymous, false);
+
+  // 权限边界：管理员、发起人、培训负责人可管反馈；纪要人和普通成员不可管
+  const m = {
+    id: 'm_tr',
+    meetingType: 'training',
+    organizerId: 'u_org',
+    recorderIds: ['u_rec'],
+    trainingOwnerIds: ['u_tr']
+  };
+  assert.equal(meetings.canManageFeedback({ id: 'u_admin', role: 'admin' }, m), true);
+  assert.equal(meetings.canManageFeedback({ id: 'u_org', role: 'member' }, m), true);
+  assert.equal(meetings.canManageFeedback({ id: 'u_tr', role: 'member' }, m), true);
+  assert.equal(meetings.canManageFeedback({ id: 'u_rec', role: 'member' }, m), false);
+  assert.equal(meetings.canManageFeedback({ id: 'u_other', role: 'member' }, m), false);
+  assert.deepEqual(meetings.getEffectiveTrainingOwnerIds({ ...m, trainingOwnerIds: [] }), ['u_org']);
+
+  // 目标受众：优先已签到人员（排除请假和外部嘉宾），0 人签到时兜底应到名单
+  const users = [
+    { id: 'u_1', name: '张三', active: true, wecomUserId: 'zs' },
+    { id: 'u_2', name: '李四', active: true, wecomUserId: 'ls' },
+    { id: 'u_3', name: '王五', active: true, wecomUserId: 'ww' },
+    { id: 'u_4', name: '离职', active: false, wecomUserId: 'left' }
+  ];
+  const withCheckins = {
+    expectedUserIds: ['u_1', 'u_2', 'u_4'],
+    checkins: [
+      { userId: 'u_1', status: 'ontime' },
+      { userId: 'u_2', status: 'leave' },
+      { userId: 'u_3', status: 'manual' },
+      { userId: '', status: 'manual', kind: 'guest' }
+    ],
+    feedback: { responses: [{ id: 'fb_1', userId: 'u_1', overall: 5, contentScore: 5, instructorScore: 5, organizationScore: 5 }] }
+  };
+  const t1 = meetings.getFeedbackTargetUsers(withCheckins, users);
+  assert.equal(t1.source, 'checked_in');
+  assert.deepEqual(t1.users.map((u) => u.id), ['u_1', 'u_3']);
+  assert.deepEqual(meetings.collectFeedbackInviteTargets(withCheckins, users, { excludeSubmitted: true }), ['ww']);
+
+  const noCheckins = { expectedUserIds: ['u_1', 'u_2', 'u_4'], checkins: [], feedback: { responses: [] } };
+  const t2 = meetings.getFeedbackTargetUsers(noCheckins, users);
+  assert.equal(t2.source, 'expected_fallback');
+  assert.deepEqual(t2.users.map((u) => u.id), ['u_1', 'u_2']);
+  assert.deepEqual(meetings.collectFeedbackInviteTargets(noCheckins, users), ['zs', 'ls']);
+});
+
+test('培训反馈评分默认满分、匿名脱敏、定时触发判定、企微卡片与防注入 CSV', () => {
+  // 默认 5 星，拦截越界分值
+  const def = meetings.cleanFeedbackInput({});
+  assert.equal(def.error, undefined);
+  assert.equal(def.feedback.overall, 5);
+  assert.equal(def.feedback.contentScore, 5);
+  assert.equal(def.feedback.instructorScore, 5);
+  assert.equal(def.feedback.organizationScore, 5);
+  assert.ok(meetings.cleanFeedbackInput({ overall: 0 }).error);
+  assert.ok(meetings.cleanFeedbackInput({ overall: 6 }).error);
+  assert.ok(meetings.cleanFeedbackInput({ contentScore: 4.5 }).error);
+
+  const users = [
+    { id: 'u_1', name: '张三', department: '研发部', active: true, wecomUserId: 'zs' },
+    { id: 'u_2', name: '李四', department: '运营部', active: true, wecomUserId: 'ls' },
+    { id: 'u_tr', name: '培训负责人', department: 'HR', active: true, wecomUserId: 'hr_lead' }
+  ];
+  const m = {
+    id: 'm_tr2',
+    title: '安全<合规>&意识培训',
+    meetingType: 'training',
+    date: '2026-12-08',
+    startTime: '14:00',
+    endTime: '16:00',
+    location: '报告厅',
+    hostName: '王讲师',
+    organizerId: 'u_org',
+    trainingOwnerIds: ['u_tr'],
+    expectedUserIds: ['u_1', 'u_2'],
+    feedbackAnonymous: true,
+    qrSecret: '0123456789abcdef0123456789abcdef',
+    checkins: [
+      { id: 'c_1', userId: 'u_1', name: '张三', status: 'ontime', kind: 'expected', method: 'qr', checkedAt: 1000 },
+      { id: 'c_2', userId: 'u_2', name: '李四', status: 'ontime', kind: 'expected', method: 'qr', checkedAt: 1000 }
+    ],
+    feedback: {
+      invitedAt: Date.parse('2026-12-08T16:00:10+08:00'),
+      inviteScheduleKey: '2026-12-08 16:00',
+      summarySentAt: 0,
+      summaryTrigger: '',
+      responses: [
+        {
+          id: 'fb_1',
+          userId: 'u_1',
+          userName: '张三',
+          department: '研发部',
+          overall: 4,
+          contentScore: 5,
+          instructorScore: 4,
+          organizationScore: 3,
+          takeaways: '案例很实用',
+          suggestions: '=cmd|calc 建议加实操',
+          submittedAt: Date.parse('2026-12-08T16:05:00+08:00'),
+          updatedAt: Date.parse('2026-12-08T16:05:00+08:00'),
+          editCount: 0
+        }
+      ]
+    }
+  };
+
+  // 普通参会人只见自己，绝对不泄露总体均分或他人列表
+  const viewMember = meetings.sanitizeMeeting(m, { id: 'u_2', role: 'member' }, users);
+  assert.equal(viewMember.canManageFeedback, false);
+  assert.equal(viewMember.feedbackSummary, null);
+  assert.equal(viewMember.feedbackResponses, null);
+  assert.equal(viewMember.myFeedback, null);
+
+  // 培训负责人见均分但匿名场次隐藏姓名
+  const viewOwner = meetings.sanitizeMeeting(m, { id: 'u_tr', role: 'member' }, users);
+  assert.equal(viewOwner.canManageFeedback, true);
+  assert.equal(viewOwner.canRevealAnonymousFeedback, false);
+  assert.equal(viewOwner.feedbackSummary.submittedCount, 1);
+  assert.equal(viewOwner.feedbackSummary.targetCount, 2);
+  assert.equal(viewOwner.feedbackSummary.avgOverall, 4);
+  assert.equal(viewOwner.feedbackResponses[0].anonymous, true);
+  assert.equal(viewOwner.feedbackResponses[0].userName, undefined);
+
+  // 管理员拥有合规追溯权限标记，但常规载荷默认仍脱敏
+  const viewAdmin = meetings.sanitizeMeeting(m, { id: 'u_admin', role: 'admin' }, users);
+  assert.equal(viewAdmin.canRevealAnonymousFeedback, true);
+  assert.equal(viewAdmin.feedbackResponses[0].userName, undefined);
+
+  // 邀请定时触发判定：同时间档不重复；未到结束时间不触发
+  assert.equal(meetings.getFeedbackInviteDueInfo(m, Date.parse('2026-12-08T16:10:00+08:00')), null);
+  const uninvited = { ...m, feedback: { invitedAt: 0, inviteScheduleKey: '', summarySentAt: 0, responses: [] } };
+  assert.equal(meetings.getFeedbackInviteDueInfo(uninvited, Date.parse('2026-12-08T15:59:00+08:00')), null);
+  assert.ok(meetings.getFeedbackInviteDueInfo(uninvited, Date.parse('2026-12-08T16:00:00+08:00')));
+
+  // 汇总定时触发：未交齐且未满 24h 不触发；满 24h 触发 timeout_24h
+  assert.equal(meetings.getFeedbackSummaryDueInfo(m, users, Date.parse('2026-12-08T20:00:00+08:00')), null);
+  const due24 = meetings.getFeedbackSummaryDueInfo(m, users, Date.parse('2026-12-09T16:00:11+08:00'));
+  assert.ok(due24);
+  assert.equal(due24.trigger, 'timeout_24h');
+
+  // 卡片文案与匿名脱敏校验
+  const invCard = meetings.buildTrainingFeedbackInviteCard(m, { baseUrl: 'https://sign.example.com' });
+  assert.ok(invCard.url.endsWith('/feedback?id=m_tr2'));
+  assert.ok(invCard.buttonText.length <= 4);
+  assert.ok(invCard.description.includes('匿名反馈'));
+
+  const sumCard = meetings.buildTrainingFeedbackSummaryCard(m, viewOwner.feedbackSummary, { baseUrl: 'https://sign.example.com', trigger: 'timeout_24h' });
+  assert.ok(sumCard.url.endsWith('/?meeting=m_tr2&view=feedback'));
+  assert.ok(sumCard.buttonText.length <= 4);
+  assert.ok(!sumCard.description.includes('张三'), 'anonymous summary card must not leak submitter name');
+
+  // CSV 导出：默认匿名脱敏且防公式注入；仅管理员 reveal 时带实名
+  const anonCsv = meetings.buildFeedbackCsv(m, users, 'zh', { includeIdentity: false });
+  assert.ok(anonCsv.includes('匿名参会人'));
+  assert.ok(!anonCsv.includes('张三'));
+  assert.ok(anonCsv.includes("'=cmd|calc"));
+
+  const revealCsv = meetings.buildFeedbackCsv(m, users, 'zh', { includeIdentity: true });
+  assert.ok(revealCsv.includes('张三'));
+});

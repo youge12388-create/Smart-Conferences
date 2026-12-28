@@ -248,6 +248,7 @@
       </div>
 
       <div id="statsKpiGrid" class="kpi-grid"></div>
+      <div id="statsTrainingStrip" class="training-stats-strip hidden"></div>
 
       <div class="stats-viz-grid">
         <div class="card viz-card">
@@ -457,6 +458,13 @@
           <span data-i18n="fTitle">会议标题</span>
           <input id="mTitle" class="input" required maxlength="120" data-i18n-ph="fTitlePh">
         </label>
+        <label class="field" style="flex:0 0 156px">
+          <span data-i18n="fMeetingType">会议类型</span>
+          <select id="mType" class="select">
+            <option value="regular" data-i18n="meetingTypeRegular">普通会议</option>
+            <option value="training" data-i18n="meetingTypeTraining">培训会议</option>
+          </select>
+        </label>
       </div>
       <div class="form-row">
         <label class="field">
@@ -535,6 +543,29 @@
           <div id="mRecorderChips" class="chip-group"></div>
         </div>
       </div>
+      <div id="mTrainingSection" class="training-options-box hidden">
+        <div class="notify-options-head">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 2.5l2.9 5.9 6.5.95-4.7 4.58 1.11 6.47L12 17.34l-5.81 3.06 1.11-6.47-4.7-4.58 6.5-.95L12 2.5z"/></svg>
+          <span data-i18n="fTrainingSectionTitle">培训反馈设置</span>
+        </div>
+        <div class="form-row" style="margin-bottom:8px">
+          <div class="field grow">
+            <div class="field-head">
+              <span data-i18n="fTrainingOwners">培训负责人（接收反馈汇总，不选默认会议发起人）</span>
+              <div>
+                <button type="button" id="pickTrainingOwnerWecomBtn" class="btn-link hidden" data-i18n="pickWecomOrg">从企业微信组织架构选人</button>
+                <button type="button" id="selNoneTrainingOwners" class="btn-link" data-i18n="selectNone">清空</button>
+              </div>
+            </div>
+            <div id="mTrainingOwnerChips" class="chip-group"></div>
+          </div>
+        </div>
+        <label class="checkbox-row">
+          <input id="mFeedbackAnonymous" type="checkbox">
+          <span data-i18n="fFeedbackAnonymous">匿名反馈（培训负责人不可见提交人姓名，仅系统管理员可合规追溯）</span>
+        </label>
+        <div class="field-hint" data-i18n="fTrainingAutoHint">培训结束后自动向已签到人员推企微反馈卡；全员交齐或发出满 24 小时后自动推汇总卡给培训负责人。</div>
+      </div>
       <div class="form-row">
         <label class="field grow">
           <span data-i18n="fAgenda">议程 / 说明（可选）</span>
@@ -578,6 +609,7 @@
       <div class="seg" id="detailTabSeg">
         <button type="button" class="seg-item active" data-dtab="checkins" data-i18n="tabCheckins">签到名单</button>
         <button type="button" class="seg-item" data-dtab="minutes" data-i18n="tabMinutes">会议纪要</button>
+        <button type="button" class="seg-item hidden" id="detailFeedbackTabBtn" data-dtab="feedback" data-i18n="tabFeedback">培训反馈</button>
       </div>
       <div id="detailTabExtraActions" style="display:flex;gap:8px;flex-wrap:wrap"></div>
     </div>
@@ -650,6 +682,9 @@
         <div id="minutesFileEmpty" class="empty hidden" data-i18n="minutesNoFiles"></div>
       </div>
     </div>
+
+    <!-- 培训反馈视图（仅培训会议显示） -->
+    <div id="detailFeedbackPane" class="hidden"></div>
   </div>
 </div>
 

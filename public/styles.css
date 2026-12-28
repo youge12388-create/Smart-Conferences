@@ -1999,3 +1999,460 @@ html[data-theme="ivory-violet"] .checkin-hero .pill-open { background: rgba(255,
 html[data-theme="ivory-violet"] .checkin-hero .pill-open::before { background: #34D399; }
 html[data-theme="ivory-violet"] .checkin-meta { color: #EDE9FE; }
 html[data-theme="ivory-violet"] .checkin-meta .meta-item .ico { color: #DDD6FE; }
+
+
+/* ============================================================
+   培训会议与反馈闭环样式（兼容全套 4 款配色主题）
+   ============================================================ */
+.pill-training {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border: 1px solid var(--amber-border);
+}
+.pill-training-hero {
+  background: rgba(245, 198, 120, .22);
+  color: #FCE3B5;
+  border: 1px solid rgba(245, 198, 120, .38);
+}
+.pill-anon-hero {
+  background: rgba(255, 255, 255, .14);
+  color: #E7F0EC;
+  border: 1px solid rgba(255, 255, 255, .25);
+}
+
+.training-options-box {
+  background: var(--surface-2);
+  border: 1px solid var(--amber-border);
+  border-radius: var(--radius);
+  padding: 13px 15px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 手机端培训反馈页 */
+.feedback-shell {
+  width: 468px;
+  max-width: 100%;
+}
+.fb-hero-badges {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.fb-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+  margin-bottom: 10px;
+}
+.fb-notice.anon {
+  background: var(--violet-soft);
+  border-color: var(--violet-border);
+  color: var(--violet);
+}
+.fb-notice .ico {
+  margin-top: 2px;
+  flex: none;
+}
+.fb-default-tip {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
+  color: var(--primary);
+  border-radius: var(--radius-sm);
+  padding: 7px 11px;
+  margin-bottom: 14px;
+  font-weight: 500;
+}
+.fb-rating-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.fb-rating-overall {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 13px 14px;
+  margin-bottom: 12px;
+}
+.fb-dims-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 13px 14px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+.fb-rating-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.fb-rating-label {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.fb-score-badge {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+.fb-score-badge.high {
+  background: var(--ok-soft);
+  color: var(--ok);
+  border: 1px solid var(--ok-border);
+}
+.fb-score-badge.mid {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border: 1px solid var(--amber-border);
+}
+.fb-score-badge.low {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border: 1px solid var(--danger-border);
+}
+
+.star-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.star-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: #D2CCC0;
+  transition: transform .1s ease, border-color .14s ease, background .14s ease, color .14s ease;
+}
+.star-row-lg .star-btn {
+  width: 42px;
+  height: 42px;
+}
+.star-btn:hover {
+  border-color: var(--amber-border);
+  background: var(--amber-soft);
+  transform: scale(1.05);
+}
+.star-btn.active {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: #D98218;
+}
+.star-svg {
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 1.2;
+}
+.star-row-lg .star-svg {
+  width: 24px;
+  height: 24px;
+}
+.fb-form-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+.fb-star-val {
+  color: var(--amber);
+  font-weight: 700;
+}
+.fb-receipt-text {
+  text-align: left;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.fb-receipt-text p {
+  font-size: 13px;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 会议详情「培训反馈」工作台 */
+.fb-status-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.fb-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.fb-dim-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.fb-dim-card .progress-track {
+  flex: none;
+  width: 100%;
+  height: 6px;
+}
+.fb-dim-card.fb-dim-highlight {
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
+}
+.fb-dim-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.fb-dim-top strong {
+  font-size: 15.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+.fb-dim-highlight .fb-dim-top strong {
+  color: var(--primary);
+}
+.fb-dim-top small {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.fb-all-done-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--ok-soft);
+  border: 1px solid var(--ok-border);
+  color: var(--ok);
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 14px;
+}
+.fb-resp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.fb-resp-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.fb-resp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.fb-resp-author {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.fb-resp-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.fb-resp-overall {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--amber);
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+.fb-resp-dims {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.fb-text-item {
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 8px 11px;
+  font-size: 13px;
+}
+.fb-text-item strong {
+  display: block;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  margin-bottom: 3px;
+}
+.fb-text-item p {
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.55;
+}
+
+/* 普通参会人个人反馈卡 */
+.fb-self-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.fb-self-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.fb-self-head h4 {
+  font-size: 15px;
+  font-weight: 700;
+}
+.fb-self-scores {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.fb-score-pill {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.fb-score-pill.primary {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+}
+.fb-score-pill span {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.fb-score-pill strong {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--ink);
+}
+.fb-score-pill.primary strong {
+  color: var(--amber);
+}
+.fb-self-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* 统计报表培训满意度横条 */
+.training-stats-strip {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 13px 18px;
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  box-shadow: var(--shadow-xs);
+}
+.training-strip-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.training-strip-metrics {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.training-strip-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+}
+.training-strip-item.primary {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--amber);
+}
+.training-strip-item strong {
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+.training-strip-item.primary strong {
+  color: var(--amber);
+}
+
+@media (max-width: 860px) {
+  .fb-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fb-self-scores { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+#tab-audit .table th:nth-child(4),
+#tab-audit .table td:nth-child(4) {
+  min-width: 120px;
+}
+#tab-audit .table th:nth-child(5),
+#tab-audit .table td:nth-child(5) {
+  min-width: 180px;
+}

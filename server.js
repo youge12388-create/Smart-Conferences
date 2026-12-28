@@ -538,10 +538,19 @@ const PRE_START_CHECK_INTERVAL_MS = Math.max(
   200,
   parseInt(process.env.MEETINGSIGN_REMIND_POLL_MS || '15000', 10) || 15000
 );
+const FEEDBACK_SUMMARY_DELAY_MS = Math.max(
+  1000,
+  parseInt(process.env.MEETINGSIGN_FEEDBACK_SUMMARY_DELAY_MS || String(meetings.DEFAULT_FEEDBACK_SUMMARY_DELAY_MS), 10)
+    || meetings.DEFAULT_FEEDBACK_SUMMARY_DELAY_MS
+);
 const PRE_START_RETRY_COOLDOWN_MS = 90 * 1000;
 const PRE_START_MAX_RETRIES = 2;
 const preStartRemindingIds = new Set();
 const preStartRetryState = new Map();
+const feedbackInvitingIds = new Set();
+const feedbackInviteRetryState = new Map();
+const feedbackSummarizingIds = new Set();
+const feedbackSummaryRetryState = new Map();
 
 async function runPreStartReminders(nowMs = Date.now()) {
   if (!store || !wecom.isConfigured()) return;
@@ -599,6 +608,126 @@ async function runPreStartReminders(nowMs = Date.now()) {
   }
 }
 
+async function sendTrainingFeedbackSummary(m, { trigger = 'manual', baseUrl = '', actor = null, forceManual = false } = {}) {
+  if (!m || !meetings.isTrainingMeeting(m)) return { skipped: true, reason: 'not_training' };
+  m.feedback = meetings.normalizeFeedback(m.feedback);
+  const summary = meetings.computeFeedbackSummary(m, store.users);
+  const targetIds = meetings.collectTrainingOwnerWecomTargets(m, store.users);
+  if (!wecom.isConfigured()) {
+    return { skipped: true, reason: 'wecom_not_configured' };
+  }
+  if (!targetIds.length) {
+    if (!forceManual) {
+      m.feedback.summarySentAt = Date.now();
+      m.feedback.summaryTrigger = trigger;
+      scheduleSave();
+      broadcast('changed', {});
+    }
+    return { skipped: true, reason: 'no_targets' };
+  }
+  const base = String(baseUrl || (CONFIG.wecom && CONFIG.wecom.publicBase) || '').trim().replace(/\/+$/, '');
+  const card = meetings.buildTrainingFeedbackSummaryCard(m, summary, { baseUrl: base, trigger });
+  await wecom.sendTextCardMessage(targetIds, card);
+  m.feedback.summarySentAt = Date.now();
+  m.feedback.summaryTrigger = trigger;
+  m.updatedAt = Date.now();
+  feedbackSummaryRetryState.delete(m.id);
+  const triggerText = trigger === 'all_submitted'
+    ? '全员交齐自动汇总'
+    : (trigger === 'timeout_24h' ? '满24小时自动汇总' : '手动推送汇总');
+  recordAudit(
+    actor || { id: 'system', name: '系统自动汇总' },
+    'wecom.notify.feedback_summary',
+    m.id,
+    `${m.title} (${targetIds.length}人 · ${triggerText})`
+  );
+  scheduleSave();
+  broadcast('changed', {});
+  return { sent: true, sentCount: targetIds.length, trigger };
+}
+
+async function runTrainingFeedbackAutomation(nowMs = Date.now()) {
+  if (!store || !wecom.isConfigured()) return;
+  const baseUrl = String(CONFIG.wecom && CONFIG.wecom.publicBase || '').trim().replace(/\/+$/, '');
+  if (!baseUrl) return;
+
+  for (const m of [...store.meetings]) {
+    if (!meetings.isTrainingMeeting(m)) continue;
+    m.feedback = meetings.normalizeFeedback(m.feedback);
+
+    // 1. 到培训结束时间自动向参会人推反馈邀请卡片
+    const inviteDue = meetings.getFeedbackInviteDueInfo(m, nowMs);
+    if (inviteDue && !feedbackInvitingIds.has(m.id)) {
+      const retry = feedbackInviteRetryState.get(m.id);
+      const blockedByRetry = Boolean(
+        retry &&
+        retry.scheduleKey === inviteDue.scheduleKey &&
+        (retry.attempts >= PRE_START_MAX_RETRIES || (nowMs - retry.lastFailAt) < PRE_START_RETRY_COOLDOWN_MS)
+      );
+      if (!blockedByRetry) {
+        const targetIds = meetings.collectFeedbackInviteTargets(m, store.users, { excludeSubmitted: true });
+        if (!targetIds.length) {
+          m.feedback.invitedAt = nowMs;
+          m.feedback.inviteScheduleKey = inviteDue.scheduleKey;
+          feedbackInviteRetryState.delete(m.id);
+          scheduleSave();
+          broadcast('changed', {});
+        } else {
+          feedbackInvitingIds.add(m.id);
+          try {
+            const card = meetings.buildTrainingFeedbackInviteCard(m, { baseUrl, isRemind: false });
+            await wecom.sendTextCardMessage(targetIds, card);
+            if (store.meetings.includes(m) && meetings.meetingEndScheduleKey(m) === inviteDue.scheduleKey) {
+              m.feedback.invitedAt = Date.now();
+              m.feedback.inviteScheduleKey = inviteDue.scheduleKey;
+              feedbackInviteRetryState.delete(m.id);
+              recordAudit(
+                { id: 'system', name: '系统自动推送' },
+                'wecom.notify.feedback_invite',
+                m.id,
+                `${m.title} (${targetIds.length}人)`
+              );
+              scheduleSave();
+              broadcast('changed', {});
+            }
+          } catch (e) {
+            const prev = feedbackInviteRetryState.get(m.id);
+            const attempts = (prev && prev.scheduleKey === inviteDue.scheduleKey ? prev.attempts : 0) + 1;
+            feedbackInviteRetryState.set(m.id, { scheduleKey: inviteDue.scheduleKey, attempts, lastFailAt: Date.now() });
+            console.log('[wecom-feedback] 会后反馈邀请推送失败:', m.id, formatWecomApiError(e));
+          } finally {
+            feedbackInvitingIds.delete(m.id);
+          }
+        }
+      }
+    }
+
+    // 2. 全员交齐或发出邀请满 24 小时后自动推汇总卡片给培训负责人
+    const summaryDue = meetings.getFeedbackSummaryDueInfo(m, store.users, nowMs, FEEDBACK_SUMMARY_DELAY_MS);
+    if (summaryDue && !feedbackSummarizingIds.has(m.id)) {
+      const retry = feedbackSummaryRetryState.get(m.id);
+      const blockedByRetry = Boolean(
+        retry &&
+        retry.trigger === summaryDue.trigger &&
+        (retry.attempts >= PRE_START_MAX_RETRIES || (nowMs - retry.lastFailAt) < PRE_START_RETRY_COOLDOWN_MS)
+      );
+      if (!blockedByRetry) {
+        feedbackSummarizingIds.add(m.id);
+        try {
+          await sendTrainingFeedbackSummary(m, { trigger: summaryDue.trigger, baseUrl });
+        } catch (e) {
+          const prev = feedbackSummaryRetryState.get(m.id);
+          const attempts = (prev && prev.trigger === summaryDue.trigger ? prev.attempts : 0) + 1;
+          feedbackSummaryRetryState.set(m.id, { trigger: summaryDue.trigger, attempts, lastFailAt: Date.now() });
+          console.log('[wecom-feedback] 培训反馈汇总推送失败:', m.id, formatWecomApiError(e));
+        } finally {
+          feedbackSummarizingIds.delete(m.id);
+        }
+      }
+    }
+  }
+}
+
 /* ------------------------------ 静态文件 ------------------------------ */
 
 const MIME = {
@@ -617,8 +746,8 @@ const staticCache = new Map();
 function cacheStatic() {
   staticCache.clear();
   const files = [
-    'index.html', 'screen.html', 'checkin.html',
-    'theme.js', 'app.js', 'screen.js', 'checkin.js',
+    'index.html', 'screen.html', 'checkin.html', 'feedback.html',
+    'theme.js', 'app.js', 'screen.js', 'checkin.js', 'feedback.js',
     'styles.css', 'i18n.js', 'favicon.svg'
   ];
   try {
@@ -646,6 +775,7 @@ function serveStatic(req, res, urlPath) {
   if (key === '/') key = '/index.html';
   else if (key === '/screen') key = '/screen.html';
   else if (key === '/checkin') key = '/checkin.html';
+  else if (key === '/feedback') key = '/feedback.html';
   if (!key.startsWith('/')) key = '/' + key;
 
   const asset = staticCache.get(key);
@@ -1104,6 +1234,7 @@ async function handleApi(req, res, url) {
       for (const m of store.meetings) {
         m.expectedUserIds = m.expectedUserIds.filter((id) => id !== removed.id);
         m.recorderIds = m.recorderIds.filter((id) => id !== removed.id);
+        m.trainingOwnerIds = (m.trainingOwnerIds || []).filter((id) => id !== removed.id);
       }
       recordAudit(authRes.user, 'user.delete', removed.id, removed.name);
       scheduleSave();
@@ -1136,7 +1267,9 @@ async function handleApi(req, res, url) {
         checkinStatus: m.checkinStatus,
         qrMode: m.qrMode,
         lateGraceMinutes: m.lateGraceMinutes,
-        minutesUploaded: meetings.hasMinutes(m)
+        minutesUploaded: meetings.hasMinutes(m),
+        meetingType: meetings.isTrainingMeeting(m) ? 'training' : 'regular',
+        feedbackPromptReady: meetings.isFeedbackPromptReady(m)
       };
 
       if (!authRes.user) {
@@ -1171,6 +1304,7 @@ async function handleApi(req, res, url) {
         canManage: meetings.canManageMeeting(me, m),
         alreadyCheckedIn,
         myRecord: existing,
+        myFeedbackSubmitted: Boolean(meetings.isTrainingMeeting(m) && m.feedback && Array.isArray(m.feedback.responses) && m.feedback.responses.some((r) => r.userId === me.id)),
         tokenValid: tokenCheck.ok,
         tokenReason: tokenCheck.ok ? '' : tokenCheck.reason,
         canCheckin: !alreadyCheckedIn && !blockedReason,
@@ -1255,6 +1389,141 @@ async function handleApi(req, res, url) {
     }
   }
 
+  // 6.5 培训反馈手机端落地页接口：/api/feedback/:meetingId[/info]
+  if (parts[1] === 'feedback' && parts.length >= 3) {
+    const meetingId = parts[2];
+    const m = store.meetings.find((x) => x.id === meetingId);
+    if (!m) return send(res, 404, { error: 'meeting not found', code: 'not_found' });
+    if (!meetings.isTrainingMeeting(m)) {
+      return send(res, 400, { error: 'this meeting is not a training session', code: 'not_training' });
+    }
+    m.feedback = meetings.normalizeFeedback(m.feedback);
+
+    // GET /api/feedback/:id/info
+    if (method === 'GET' && parts.length === 4 && parts[3] === 'info') {
+      const authRes = requireUser(req);
+      const organizer = store.users.find((u) => u.id === m.organizerId);
+      const baseInfo = {
+        id: m.id,
+        title: m.title,
+        date: m.date,
+        startTime: m.startTime,
+        endTime: m.endTime,
+        location: m.location,
+        hostName: m.hostName,
+        organizerName: organizer ? organizer.name : '',
+        meetingType: m.meetingType,
+        feedbackAnonymous: Boolean(m.feedbackAnonymous),
+        summarySentAt: Number(m.feedback.summarySentAt) || 0,
+        invitedAt: Number(m.feedback.invitedAt) || 0
+      };
+      if (!authRes.user) {
+        return send(res, 200, {
+          authenticated: false,
+          theme: currentThemeId(),
+          wecom: { enabled: wecom.isConfigured() },
+          meeting: baseInfo
+        });
+      }
+      const me = authRes.user;
+      const mine = m.feedback.responses.find((r) => r.userId === me.id) || null;
+      const editState = meetings.getFeedbackEditStatus(m, mine);
+      return send(res, 200, {
+        authenticated: true,
+        theme: currentThemeId(),
+        wecom: { enabled: wecom.isConfigured() },
+        user: meetings.sanitizeUser(me),
+        meeting: baseInfo,
+        canManageFeedback: meetings.canManageFeedback(me, m),
+        myFeedback: mine ? { ...mine, ...editState } : null,
+        canEdit: mine ? editState.canEdit : true,
+        editLockedReason: mine ? editState.editLockedReason : ''
+      });
+    }
+
+    // POST /api/feedback/:id （首次提交或汇总前修改 1 次）
+    if (method === 'POST' && parts.length === 3) {
+      const authRes = requireUser(req);
+      if (authRes.error) return send(res, authRes.status, { error: authRes.error, code: 'login_required' });
+      const me = authRes.user;
+      const body = await readJsonBody(req);
+      const parsed = meetings.cleanFeedbackInput(body);
+      if (parsed.error) return send(res, 400, { error: parsed.error, code: 'invalid_feedback' });
+
+      const now = Date.now();
+      const existing = m.feedback.responses.find((r) => r.userId === me.id) || null;
+      let isEdit = false;
+      let savedRecord;
+
+      if (existing) {
+        const editState = meetings.getFeedbackEditStatus(m, existing);
+        if (!editState.canEdit) {
+          const msg = editState.editLockedReason === 'summary_sent'
+            ? 'feedback summary already sent; editing is locked'
+            : 'feedback can only be edited once';
+          return send(res, 400, { error: msg, code: editState.editLockedReason });
+        }
+        isEdit = true;
+        Object.assign(existing, parsed.feedback, {
+          userName: me.name,
+          userNameEn: me.nameEn || '',
+          department: me.department || '',
+          updatedAt: now,
+          editCount: (Number(existing.editCount) || 0) + 1
+        });
+        savedRecord = existing;
+        recordAudit(me, 'feedback.update', m.id, m.title);
+      } else {
+        savedRecord = {
+          id: uid('fb'),
+          userId: me.id,
+          userName: me.name,
+          userNameEn: me.nameEn || '',
+          department: me.department || '',
+          ...parsed.feedback,
+          submittedAt: now,
+          updatedAt: now,
+          editCount: 0
+        };
+        m.feedback.responses.unshift(savedRecord);
+        recordAudit(me, 'feedback.submit', m.id, m.title);
+      }
+      m.updatedAt = now;
+
+      // 全员交齐时立即自动推汇总卡片给培训负责人（不阻塞参会人提交）
+      let summaryAutoSent = false;
+      if (!isEdit && wecom.isConfigured() && !(m.feedback.summarySentAt > 0) && !feedbackSummarizingIds.has(m.id)) {
+        const summary = meetings.computeFeedbackSummary(m, store.users);
+        if (summary.allTargetsSubmitted) {
+          feedbackSummarizingIds.add(m.id);
+          try {
+            const resSum = await sendTrainingFeedbackSummary(m, {
+              trigger: 'all_submitted',
+              baseUrl: getPublicBase(req)
+            });
+            summaryAutoSent = Boolean(resSum && resSum.sent);
+          } catch (e) {
+            console.log('[wecom-feedback] 全员交齐自动汇总推送失败:', m.id, formatWecomApiError(e));
+          } finally {
+            feedbackSummarizingIds.delete(m.id);
+          }
+        }
+      }
+
+      scheduleSave();
+      broadcast('changed', {});
+      const nextEditState = meetings.getFeedbackEditStatus(m, savedRecord);
+      return send(res, 200, {
+        ok: true,
+        isEdit,
+        feedback: { ...savedRecord, ...nextEditState },
+        canEdit: nextEditState.canEdit,
+        editLockedReason: nextEditState.editLockedReason,
+        summaryAutoSent
+      });
+    }
+  }
+
   // 7. 会议与纪要管理：/api/meetings/*
   if (parts[1] === 'meetings') {
     // POST /api/meetings （全员可发起）
@@ -1274,6 +1543,7 @@ async function handleApi(req, res, url) {
         preStartReminderKey: '',
         checkins: [],
         minutes: { content: '', updatedAt: 0, updatedById: '', updatedByName: '', attachments: [] },
+        feedback: meetings.normalizeFeedback(null),
         createdAt: now,
         updatedAt: now
       };
@@ -1342,11 +1612,18 @@ async function handleApi(req, res, url) {
         if (error) return send(res, 400, { error });
         const prevScheduleKey = meetings.meetingScheduleKey(m);
         const nextScheduleKey = meetings.meetingScheduleKey(mt);
+        const prevEndKey = meetings.meetingEndScheduleKey(m);
+        const nextEndKey = meetings.meetingEndScheduleKey(mt);
         Object.assign(m, mt, { updatedAt: Date.now() });
+        m.feedback = meetings.normalizeFeedback(m.feedback);
         if (prevScheduleKey !== nextScheduleKey) {
           m.preStartRemindedAt = 0;
           m.preStartReminderKey = '';
           preStartRetryState.delete(m.id);
+        }
+        if (prevEndKey !== nextEndKey) {
+          m.feedback.inviteScheduleKey = '';
+          feedbackInviteRetryState.delete(m.id);
         }
         recordAudit(authRes.user, 'meeting.update', m.id, m.title);
         scheduleSave();
@@ -1362,6 +1639,8 @@ async function handleApi(req, res, url) {
         const idx = store.meetings.findIndex((x) => x.id === m.id);
         store.meetings.splice(idx, 1);
         preStartRetryState.delete(m.id);
+        feedbackInviteRetryState.delete(m.id);
+        feedbackSummaryRetryState.delete(m.id);
         uploads.removeMeetingUploads(UPLOADS_DIR, m.id);
         recordAudit(authRes.user, 'meeting.delete', m.id, m.title);
         scheduleSave();
@@ -1617,22 +1896,110 @@ async function handleApi(req, res, url) {
         return send(res, 200, { ok: true, meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) });
       }
 
-      // POST /api/meetings/:id/notify （企业微信推送：签到提醒未到人员 / 纪要已上传通知）
+      // POST /api/meetings/:id/feedback/reveal （仅管理员：匿名培训反馈合规追溯实名，写入审计日志）
+      if (method === 'POST' && parts.length === 5 && parts[3] === 'feedback' && parts[4] === 'reveal') {
+        const authRes = requireUser(req, 'admin');
+        if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+        if (!meetings.isTrainingMeeting(m)) return send(res, 400, { error: 'not a training meeting' });
+        m.feedback = meetings.normalizeFeedback(m.feedback);
+        const identities = m.feedback.responses.map((r) => ({
+          id: r.id,
+          userId: r.userId,
+          userName: r.userName,
+          userNameEn: r.userNameEn || '',
+          department: r.department || ''
+        }));
+        recordAudit(authRes.user, 'feedback.admin_reveal', m.id, `${m.title} (${identities.length}条)`);
+        scheduleSave();
+        broadcast('changed', {});
+        return send(res, 200, { ok: true, identities });
+      }
+
+      // GET /api/meetings/:id/feedback/export.csv （导出培训反馈明细 CSV）
+      if (method === 'GET' && parts.length === 5 && parts[3] === 'feedback' && parts[4] === 'export.csv') {
+        const authRes = requireUser(req);
+        if (authRes.error) return send(res, authRes.status, { error: authRes.error });
+        if (!meetings.isTrainingMeeting(m)) return send(res, 400, { error: 'not a training meeting' });
+        if (!meetings.canManageFeedback(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
+        const lang = url.searchParams.get('lang') === 'en' ? 'en' : 'zh';
+        const wantReveal = url.searchParams.get('reveal') === '1' && authRes.user.role === 'admin';
+        if (wantReveal && m.feedbackAnonymous) {
+          recordAudit(authRes.user, 'feedback.admin_reveal', m.id, `${m.title} (CSV导出实名)`);
+          scheduleSave();
+        }
+        const csv = meetings.buildFeedbackCsv(m, store.users, lang, { includeIdentity: wantReveal });
+        const fileName = `${m.date}_${m.title}_培训反馈.csv`.replace(/[\r\n"/\\<>:*?|]/g, '_');
+        return sendText(res, 200, csv, 'text/csv; charset=utf-8', {
+          'Content-Disposition': `attachment; filename="feedback-${m.id}.csv"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+          'X-Content-Type-Options': 'nosniff'
+        });
+      }
+
+      // POST /api/meetings/:id/notify （企业微信推送：签到提醒未到人员 / 纪要已上传 / 培训反馈邀请、催填与汇总）
       if (method === 'POST' && parts.length === 4 && parts[3] === 'notify') {
         const authRes = requireUser(req);
         if (authRes.error) return send(res, authRes.status, { error: authRes.error });
         const body = await readJsonBody(req);
-        const kind = body.kind === 'minutes' ? 'minutes' : 'remind';
+        const validKinds = ['remind', 'minutes', 'feedback_invite', 'feedback_remind', 'feedback_summary'];
+        const kind = validKinds.includes(body.kind) ? body.kind : 'remind';
+        const isFeedbackKind = kind.startsWith('feedback_');
+        if (isFeedbackKind && !meetings.isTrainingMeeting(m)) {
+          return send(res, 400, { error: 'not a training meeting' });
+        }
         const allowed = kind === 'minutes'
           ? meetings.canManageMinutes(authRes.user, m)
-          : meetings.canManageMeeting(authRes.user, m);
+          : (isFeedbackKind ? meetings.canManageFeedback(authRes.user, m) : meetings.canManageMeeting(authRes.user, m));
         if (!allowed) return send(res, 403, { error: 'permission denied' });
         if (!wecom.isConfigured()) return send(res, 400, { error: 'wecom not configured' });
         const stats = meetings.computeMeetingStats(m, store.users);
         const base = getPublicBase(req);
 
+        if (kind === 'feedback_summary') {
+          const targetIds = meetings.collectTrainingOwnerWecomTargets(m, store.users);
+          if (!targetIds.length) return send(res, 400, { error: 'no WeCom training owner to notify' });
+          try {
+            const resSum = await sendTrainingFeedbackSummary(m, {
+              trigger: 'manual',
+              baseUrl: base,
+              actor: authRes.user,
+              forceManual: true
+            });
+            return send(res, 200, { ok: true, sentCount: resSum.sentCount || 0 });
+          } catch (e) {
+            return send(res, 502, { error: formatWecomApiError(e) });
+          }
+        }
+
         let targetIds = [];
         let card;
+        if (kind === 'feedback_invite' || kind === 'feedback_remind') {
+          m.feedback = meetings.normalizeFeedback(m.feedback);
+          targetIds = meetings.collectFeedbackInviteTargets(m, store.users, { excludeSubmitted: true });
+          if (!targetIds.length) {
+            return send(res, 400, { error: 'no unsubmitted WeCom attendees to notify' });
+          }
+          card = meetings.buildTrainingFeedbackInviteCard(m, {
+            baseUrl: base,
+            isRemind: kind === 'feedback_remind'
+          });
+          try {
+            await wecom.sendTextCardMessage([...new Set(targetIds)], card);
+          } catch (e) {
+            return send(res, 502, { error: formatWecomApiError(e) });
+          }
+          const now = Date.now();
+          if (!m.feedback.invitedAt) m.feedback.invitedAt = now;
+          if (kind === 'feedback_invite') {
+            m.feedback.inviteScheduleKey = meetings.meetingEndScheduleKey(m);
+            feedbackInviteRetryState.delete(m.id);
+          }
+          m.updatedAt = now;
+          recordAudit(authRes.user, `wecom.notify.${kind}`, m.id, `${m.title} (${new Set(targetIds).size}人)`);
+          scheduleSave();
+          broadcast('changed', {});
+          return send(res, 200, { ok: true, sentCount: new Set(targetIds).size });
+        }
+
         if (kind === 'remind') {
           targetIds = stats.absentUsers.map((u) => u.wecomUserId).filter(Boolean);
           if (!targetIds.length) return send(res, 400, { error: 'no un-checked-in WeCom members to remind' });
@@ -1795,6 +2162,7 @@ server.listen(PORT, () => {
   timer.unref();
   const remindTimer = setInterval(() => {
     runPreStartReminders().catch((e) => reportRuntimeError('wecom.prestart_scheduler', e));
+    runTrainingFeedbackAutomation().catch((e) => reportRuntimeError('wecom.feedback_scheduler', e));
   }, PRE_START_CHECK_INTERVAL_MS);
   remindTimer.unref();
   if (wecom.isConfigured()) {
@@ -1802,6 +2170,7 @@ server.listen(PORT, () => {
     bootSync.unref();
     const bootRemind = setTimeout(() => {
       runPreStartReminders().catch((e) => reportRuntimeError('wecom.prestart_boot', e));
+      runTrainingFeedbackAutomation().catch((e) => reportRuntimeError('wecom.feedback_boot', e));
     }, Math.min(3000, PRE_START_CHECK_INTERVAL_MS));
     bootRemind.unref();
   }

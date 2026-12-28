@@ -126,10 +126,14 @@
     }
 
     const actions = [];
-    if (meeting && meeting.minutesUploaded) {
-      actions.push(`<a class="btn btn-primary btn-block" href="/?meeting=${encodeURIComponent(meeting.id)}&view=minutes">${esc(t('checkinGoMinutes'))}</a>`);
+    if (meeting && meeting.meetingType === 'training' && meeting.feedbackPromptReady) {
+      const fbDone = Boolean(state.info && state.info.myFeedbackSubmitted);
+      actions.push(`<a class="btn btn-primary btn-block" href="/feedback?id=${encodeURIComponent(meeting.id)}">${esc(t(fbDone ? 'checkinViewFeedback' : 'checkinGoFeedback'))}</a>`);
     }
-    actions.push(`<a class="btn ${meeting && meeting.minutesUploaded ? 'btn-ghost' : 'btn-primary'} btn-block" href="/${meeting ? '?meeting=' + encodeURIComponent(meeting.id) : ''}">${esc(t('checkinGoHome'))}</a>`);
+    if (meeting && meeting.minutesUploaded) {
+      actions.push(`<a class="btn ${actions.length ? 'btn-soft' : 'btn-primary'} btn-block" href="/?meeting=${encodeURIComponent(meeting.id)}&view=minutes">${esc(t('checkinGoMinutes'))}</a>`);
+    }
+    actions.push(`<a class="btn ${actions.length ? 'btn-ghost' : 'btn-primary'} btn-block" href="/${meeting ? '?meeting=' + encodeURIComponent(meeting.id) : ''}">${esc(t('checkinGoHome'))}</a>`);
     $('ciResultActions').innerHTML = actions.join('');
   }
 

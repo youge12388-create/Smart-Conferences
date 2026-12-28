@@ -27,7 +27,10 @@
     userPlus: '<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/>',
     inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
     refresh: '<path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>',
-    sparkles: '<path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/>'
+    sparkles: '<path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/>',
+    star: '<path d="M12 2.5l2.9 5.9 6.5.95-4.7 4.58 1.11 6.47L12 17.34l-5.81 3.06 1.11-6.47-4.7-4.58 6.5-.95L12 2.5z"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+    eye: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>'
   };
 
   function icon(name, cls = 'ico ico-sm') {
@@ -81,10 +84,12 @@
     auditCat: 'all',
     formExpectedIds: new Set(),
     formRecorderIds: new Set(),
+    formTrainingOwnerIds: new Set(),
     detailMeetingId: '',
     detailTab: 'checkins',
     detailRecordFilter: 'all',
     minutesEditing: false,
+    revealedFeedbackByMeeting: new Map(),
     manualKind: 'member',
     orgTarget: 'expected',
     orgData: null,
@@ -302,6 +307,9 @@
   function openModal(id) { $(id).classList.remove('hidden'); }
   function closeModal(id) {
     $(id).classList.add('hidden');
+    if (id === 'detailModal') {
+      state.revealedFeedbackByMeeting.clear();
+    }
     if (id === 'settingsModal' && window.MS_THEME && state.settingsOriginalTheme) {
       if (window.MS_THEME.get() !== state.settingsOriginalTheme) {
         window.MS_THEME.apply(state.settingsOriginalTheme, { persist: false });
@@ -358,6 +366,7 @@
       $('adminFootLinks').classList.toggle('hidden', !isAdmin);
       $('importWecomMemberBtn').classList.toggle('hidden', !state.wecomEnabled);
       $('pickExpectedWecomBtn').classList.toggle('hidden', !state.wecomEnabled);
+      if ($('pickTrainingOwnerWecomBtn')) $('pickTrainingOwnerWecomBtn').classList.toggle('hidden', !state.wecomEnabled);
       updateMeBadge();
 
       renderFilterSelects();
@@ -376,7 +385,11 @@
     const mid = params.get('meeting');
     const view = params.get('view');
     if (mid && state.meetings.some((m) => m.id === mid)) {
-      openDetailModal(mid, view === 'minutes' ? 'minutes' : 'checkins');
+      const target = state.meetings.find((m) => m.id === mid);
+      const tab = view === 'minutes'
+        ? 'minutes'
+        : (view === 'feedback' && target && target.meetingType === 'training' ? 'feedback' : 'checkins');
+      openDetailModal(mid, tab);
     }
   }
 
@@ -544,6 +557,25 @@
         ? `<span class="pill pill-ok">${icon('file', 'ico ico-sm')}<span>${esc(t('minutesUploaded'))}${st.attachmentCount ? ` (${st.attachmentCount})` : ''}</span></span>`
         : `<span class="pill pill-muted">${esc(t('minutesPending'))}</span>`;
       const myPill = m.myCheckin ? recordStatusPill(m.myCheckin.status) : '';
+      const isTraining = m.meetingType === 'training';
+      const trainingPill = isTraining
+        ? `<span class="pill pill-training">${icon('star')}<span>${esc(t('trainingBadge'))}</span></span>`
+        : '';
+      let fbPill = '';
+      if (isTraining) {
+        if (m.canManageFeedback && m.feedbackSummary) {
+          const fs = m.feedbackSummary;
+          const label = fs.targetCount > 0
+            ? t('feedbackProgressTag', { done: fs.submittedCount, total: fs.targetCount })
+            : t('feedbackCountOnlyTag', { n: fs.submittedCount });
+          const avgSuffix = fs.avgOverall != null ? ` · ${fs.avgOverall}★` : '';
+          fbPill = `<span class="pill ${fs.allTargetsSubmitted ? 'pill-ok' : 'pill-manual'}">${esc(label + avgSuffix)}</span>`;
+        } else if (m.myFeedback) {
+          fbPill = `<span class="pill pill-ok">${esc(t('feedbackSubmittedBadge'))}</span>`;
+        } else if (m.feedbackMeta && m.feedbackMeta.promptReady) {
+          fbPill = `<span class="pill pill-pending">${esc(t('feedbackPendingBadge'))}</span>`;
+        }
+      }
       const qrTag = m.qrMode === 'dynamic'
         ? t('qrModeTagDynamic', { n: m.qrRefreshSeconds })
         : t('qrModeTagStatic');
@@ -553,8 +585,10 @@
           <div class="meeting-main">
             <div class="meeting-head">
               ${statusPill(m.checkinStatus)}
+              ${trainingPill}
               <span class="meeting-title" data-open-detail="${esc(m.id)}">${esc(m.title)}</span>
               ${minPill}
+              ${fbPill}
               ${myPill}
             </div>
             <div class="meeting-meta">
@@ -570,6 +604,7 @@
           </div>
           <div class="meeting-actions">
             ${m.canManage ? `<a class="btn btn-soft btn-sm" href="/screen?id=${encodeURIComponent(m.id)}" target="_blank" rel="noopener">${icon('qr')}<span>${esc(t('openScreen'))}</span></a>` : ''}
+            ${isTraining ? `<button type="button" class="btn btn-soft btn-sm" data-open-feedback="${esc(m.id)}">${icon('star')}<span>${esc(t('tabFeedback'))}</span></button>` : ''}
             <button type="button" class="btn btn-ghost btn-sm" data-open-minutes="${esc(m.id)}">${icon('file')}<span>${esc(t('tabMinutes'))}</span></button>
             <button type="button" class="btn btn-primary btn-sm" data-open-detail="${esc(m.id)}">${esc(t('viewDetail'))}</button>
           </div>
@@ -609,11 +644,16 @@
       m.myCheckin ||
       (m.expectedUserIds || []).includes(meId) ||
       m.organizerId === meId ||
-      (m.recorderIds || []).includes(meId)
+      (m.recorderIds || []).includes(meId) ||
+      (m.trainingOwnerIds || []).includes(meId)
     );
 
     const joinedList = allMine.filter((m) => m.myCheckin && m.myCheckin.status !== 'leave');
-    const managedList = allMine.filter((m) => m.organizerId === meId || (m.recorderIds || []).includes(meId));
+    const managedList = allMine.filter((m) =>
+      m.organizerId === meId ||
+      (m.recorderIds || []).includes(meId) ||
+      (m.trainingOwnerIds || []).includes(meId)
+    );
     const minutesList = allMine.filter((m) => m.stats && m.stats.minutesUploaded);
     const pendingManagedMinutes = managedList.filter((m) => !(m.stats && m.stats.minutesUploaded));
 
@@ -684,7 +724,7 @@
     const filtered = allMine.filter((m) => {
       if (!scopeIds.has(m.id)) return false;
       if (state.mineFilter === 'joined' && !(m.myCheckin && m.myCheckin.status !== 'leave')) return false;
-      if (state.mineFilter === 'managed' && !(m.organizerId === meId || (m.recorderIds || []).includes(meId))) return false;
+      if (state.mineFilter === 'managed' && !(m.organizerId === meId || (m.recorderIds || []).includes(meId) || (m.trainingOwnerIds || []).includes(meId))) return false;
       if (state.mineFilter === 'minutes' && !(m.stats && m.stats.minutesUploaded)) return false;
       if (state.mineFilter === 'pending_minutes' && !((m.organizerId === meId || (m.recorderIds || []).includes(meId)) && !(m.stats && m.stats.minutesUploaded))) return false;
       if (kw) {
@@ -713,6 +753,8 @@
       const roleLabels = [];
       if (m.organizerId === meId) roleLabels.push(t('mineRoleOrganizer'));
       if ((m.recorderIds || []).includes(meId)) roleLabels.push(t('mineRoleRecorder'));
+      if ((m.trainingOwnerIds || []).includes(meId)) roleLabels.push(t('mineRoleTrainer'));
+      const isTraining = m.meetingType === 'training';
       const parts = String(m.date || '').split('-');
       const shortDate = parts.length === 3 ? `${parts[1]}/${parts[2]}` : m.date;
 
@@ -721,6 +763,9 @@
         : (m.canManageMinutes
           ? `<button type="button" class="btn btn-amber btn-sm" data-open-minutes="${esc(m.id)}">${icon('edit')}<span>${esc(t('uploadMinutes'))}</span></button>`
           : '');
+      const feedbackAction = isTraining
+        ? `<button type="button" class="btn ${!m.myFeedback && m.feedbackMeta && m.feedbackMeta.promptReady ? 'btn-amber' : 'btn-soft'} btn-sm" data-open-feedback="${esc(m.id)}">${icon('star')}<span>${esc(t('tabFeedback'))}</span></button>`
+        : '';
 
       return `
         <div class="mine-row">
@@ -730,9 +775,11 @@
           </div>
           <div class="mine-main">
             <div class="mine-title-line">
+              ${isTraining ? `<span class="pill pill-training">${esc(t('trainingBadge'))}</span>` : ''}
               <span class="meeting-title" data-open-detail="${esc(m.id)}">${esc(m.title)}</span>
               ${roleLabels.map((rl) => `<span class="pill pill-violet">${esc(rl)}</span>`).join('')}
               ${hasMin ? `<span class="pill pill-ok">${esc(t('minutesUploaded'))}</span>` : ''}
+              ${isTraining && m.myFeedback ? `<span class="pill pill-ok">${esc(t('feedbackSubmittedBadge'))}</span>` : ''}
             </div>
             <div class="mine-meta-line">
               ${badge.pill}
@@ -743,6 +790,7 @@
           </div>
           <div class="mine-actions">
             ${m.canManage && m.checkinStatus === 'open' ? `<a class="btn btn-soft btn-sm" href="/screen?id=${encodeURIComponent(m.id)}" target="_blank" rel="noopener">${icon('qr')}<span>${esc(t('openScreen'))}</span></a>` : ''}
+            ${feedbackAction}
             ${primaryAction}
             <button type="button" class="btn btn-ghost btn-sm" data-open-detail="${esc(m.id)}">${esc(t('viewDetail'))}</button>
           </div>
@@ -1079,6 +1127,36 @@
       })
     ].join('');
 
+    // 培训满意度概览条（仅当当前用户可见至少 1 场培训会议时展示）
+    const trainingStrip = $('statsTrainingStrip');
+    if (trainingStrip) {
+      const trainingItems = items.filter((x) => x.meeting.meetingType === 'training' && x.meeting.canManageFeedback && x.meeting.feedbackSummary);
+      if (!trainingItems.length) {
+        trainingStrip.classList.add('hidden');
+        trainingStrip.innerHTML = '';
+      } else {
+        const allResps = [];
+        for (const ti of trainingItems) {
+          for (const r of (ti.meeting.feedbackResponses || [])) allResps.push(r);
+        }
+        const n = allResps.length;
+        const avg = (key) => (n > 0 ? (allResps.reduce((s, r) => s + (Number(r[key]) || 0), 0) / n).toFixed(1) + '★' : '–');
+        trainingStrip.classList.remove('hidden');
+        trainingStrip.innerHTML = `
+          <div class="training-strip-head">
+            <span class="pill pill-training">${icon('star')}<span>${esc(t('statsTrainingTitle'))}</span></span>
+            <span class="muted" style="font-size:12.5px">${esc(t('statsTrainingCount'))} <strong class="tabular">${trainingItems.length}</strong> · ${esc(t('statsTrainingResponses'))} <strong class="tabular">${n}</strong></span>
+          </div>
+          <div class="training-strip-metrics">
+            <div class="training-strip-item primary"><span>${esc(t('statsTrainingAvg'))}</span><strong class="tabular">${esc(avg('overall'))}</strong></div>
+            <div class="training-strip-item"><span>${esc(t('fbStatContent'))}</span><strong class="tabular">${esc(avg('contentScore'))}</strong></div>
+            <div class="training-strip-item"><span>${esc(t('fbStatInstructor'))}</span><strong class="tabular">${esc(avg('instructorScore'))}</strong></div>
+            <div class="training-strip-item"><span>${esc(t('fbStatOrganization'))}</span><strong class="tabular">${esc(avg('organizationScore'))}</strong></div>
+          </div>
+        `;
+      }
+    }
+
     renderStatsTrendChart(items);
     renderStatsDistChart({
       ontime: ontimeSum,
@@ -1120,7 +1198,11 @@
           return `
             <tr>
               <td>
-                <span class="meeting-title-sm" data-open-detail="${esc(m.id)}">${esc(m.title)}</span>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  ${m.meetingType === 'training' ? `<span class="pill pill-training">${esc(t('trainingBadge'))}</span>` : ''}
+                  <span class="meeting-title-sm" data-open-detail="${esc(m.id)}">${esc(m.title)}</span>
+                  ${m.meetingType === 'training' && m.canManageFeedback && m.feedbackSummary && m.feedbackSummary.avgOverall != null ? `<span class="pill pill-ok tabular">${m.feedbackSummary.avgOverall}★ (${m.feedbackSummary.submittedCount})</span>` : ''}
+                </div>
                 ${m.location ? `<div class="muted" style="font-size:12px">${esc(m.location)}</div>` : ''}
               </td>
               <td class="mono">${esc(m.date)} ${esc(m.startTime)}–${esc(m.endTime)}</td>
@@ -1346,6 +1428,7 @@
     const label = t(key) !== key ? t(key) : a;
     if (a.startsWith('checkin.')) return { cat: 'checkin', label, cls: 'pill-ok' };
     if (a.startsWith('meeting.') || a === 'wecom.notify.invite') return { cat: 'meeting', label, cls: 'pill-violet' };
+    if (a.startsWith('feedback.') || a.startsWith('wecom.notify.feedback_')) return { cat: 'meeting', label, cls: 'pill-training' };
     if (a.startsWith('minutes.') || a === 'wecom.notify.minutes') return { cat: 'minutes', label, cls: 'pill-manual' };
     if (a.startsWith('user.') || a.startsWith('wecom.members.')) return { cat: 'member', label, cls: 'pill-leave' };
     if (a.startsWith('wecom.notify.')) return { cat: 'checkin', label, cls: 'pill-pending' };
@@ -1431,7 +1514,22 @@
       </span>
     `).join('') || `<span class="muted">-</span>`;
 
+    if ($('mTrainingOwnerChips')) {
+      $('mTrainingOwnerChips').innerHTML = activeUsers.map((u) => `
+        <span class="chip ${state.formTrainingOwnerIds.has(u.id) ? 'selected' : ''}" data-toggle-training-owner="${esc(u.id)}">
+          ${esc(shortUserName(u))}
+        </span>
+      `).join('') || `<span class="muted">-</span>`;
+    }
+
     updateWecomNotifyHint();
+  }
+
+  function updateTrainingSectionVisibility() {
+    const sec = $('mTrainingSection');
+    if (sec && $('mType')) {
+      sec.classList.toggle('hidden', $('mType').value !== 'training');
+    }
   }
 
   function countFormWecomTargets() {
@@ -1465,6 +1563,7 @@
     $('meetingModalTitle').textContent = t(isEdit ? 'editMeetingTitle' : 'createMeetingTitle');
     $('mId').value = isEdit ? meeting.id : '';
     $('mTitle').value = isEdit ? meeting.title : '';
+    if ($('mType')) $('mType').value = isEdit ? (meeting.meetingType || 'regular') : 'regular';
     $('mDate').value = isEdit ? meeting.date : todayStr();
     const now = new Date();
     const hh = String(now.getHours()).padStart(2, '0');
@@ -1493,7 +1592,10 @@
 
     state.formExpectedIds = new Set(isEdit ? (meeting.expectedUserIds || []) : []);
     state.formRecorderIds = new Set(isEdit ? (meeting.recorderIds || []) : []);
+    state.formTrainingOwnerIds = new Set(isEdit ? (meeting.trainingOwnerIds || []) : []);
+    if ($('mFeedbackAnonymous')) $('mFeedbackAnonymous').checked = isEdit ? Boolean(meeting.feedbackAnonymous) : false;
     renderMeetingFormChips();
+    updateTrainingSectionVisibility();
     updateQrRefreshVisibility();
     openModal('meetingModal');
   }
@@ -1518,7 +1620,15 @@
     if (!m) { closeModal('detailModal'); return; }
     const st = m.stats || {};
 
+    const isTraining = m.meetingType === 'training';
+    if (!isTraining && state.detailTab === 'feedback') {
+      state.detailTab = 'checkins';
+    }
     const recordersText = (m.recorderIds || []).map(userName).join('、') || '-';
+    const effectiveOwnerIds = (m.trainingOwnerIds && m.trainingOwnerIds.length)
+      ? m.trainingOwnerIds
+      : (m.organizerId ? [m.organizerId] : []);
+    const trainingOwnersText = effectiveOwnerIds.map(userName).join('、') || '-';
     const toggleLabel = m.checkinStatus === 'open' ? t('closeCheckin') : (m.checkinStatus === 'closed' ? t('reopenCheckin') : t('startCheckin'));
     const nextStatus = m.checkinStatus === 'open' ? 'closed' : 'open';
 
@@ -1533,6 +1643,8 @@
       <div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           ${statusPill(m.checkinStatus)}
+          ${isTraining ? `<span class="pill pill-training">${icon('star')}<span>${esc(t('meetingTypeTraining'))}</span></span>` : ''}
+          ${isTraining && m.feedbackAnonymous ? `<span class="pill pill-leave">${icon('shield')}<span>${esc(t('feedbackAnonymousTag'))}</span></span>` : ''}
           <span class="pill pill-muted">${icon(m.qrMode === 'dynamic' ? 'shield' : 'qr')}<span>${esc(m.qrMode === 'dynamic' ? t('qrModeTagDynamic', { n: m.qrRefreshSeconds }) : t('qrModeTagStatic'))}</span></span>
           <span class="pill pill-muted">${icon('clock')}<span>${esc(t('graceLabel', { n: m.lateGraceMinutes }))}</span></span>
           ${preStartPill}
@@ -1544,6 +1656,7 @@
           ${m.hostName ? `<span class="meta-item">${icon('mic')}<span>${esc(t('hostLabel'))}: ${esc(m.hostName)}</span></span>` : ''}
           <span class="meta-item">${icon('user')}<span>${esc(t('organizerLabel'))}: ${esc(userName(m.organizerId))}</span></span>
           <span class="meta-item">${icon('edit')}<span>${esc(t('recordersLabel'))}: ${esc(recordersText)}</span></span>
+          ${isTraining ? `<span class="meta-item">${icon('star')}<span>${esc(t('trainingOwnersLabel'))}: ${esc(trainingOwnersText)}</span></span>` : ''}
         </div>
       </div>
       ${m.agenda ? `<div class="detail-agenda">${esc(m.agenda)}</div>` : ''}
@@ -1556,11 +1669,17 @@
       </div>
     `;
 
+    if ($('detailFeedbackTabBtn')) {
+      $('detailFeedbackTabBtn').classList.toggle('hidden', !isTraining);
+    }
     document.querySelectorAll('#detailTabSeg .seg-item').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.dtab === state.detailTab);
     });
     $('detailCheckinsPane').classList.toggle('hidden', state.detailTab !== 'checkins');
     $('detailMinutesPane').classList.toggle('hidden', state.detailTab !== 'minutes');
+    if ($('detailFeedbackPane')) {
+      $('detailFeedbackPane').classList.toggle('hidden', state.detailTab !== 'feedback');
+    }
 
     const extra = [];
     if (state.detailTab === 'checkins' && m.canManage) {
@@ -1572,10 +1691,28 @@
     if (state.detailTab === 'minutes' && m.canManageMinutes && state.wecomEnabled && st.minutesUploaded) {
       extra.push(`<button type="button" class="btn btn-soft btn-sm" data-wecom-notify="minutes">${icon('send')}<span>${esc(t('notifyMinutesBtn'))}</span></button>`);
     }
+    if (state.detailTab === 'feedback' && isTraining) {
+      extra.push(`<a class="btn btn-soft btn-sm" href="/feedback?id=${encodeURIComponent(m.id)}" target="_blank" rel="noopener">${icon('star')}<span>${esc(m.canManageFeedback ? t('fbPreviewFormBtn') : t('fbOpenFormBtn'))}</span></a>`);
+      if (m.canManageFeedback) {
+        extra.push(`<button type="button" class="btn btn-ghost btn-sm" id="copyFeedbackLinkBtn">${icon('link')}<span>${esc(t('fbCopyLinkBtn'))}</span></button>`);
+        if (state.wecomEnabled) {
+          const fs = m.feedbackSummary || {};
+          if (fs.pendingCount > 0) {
+            const inviteKind = fs.invitedAt > 0 ? 'feedback_remind' : 'feedback_invite';
+            const inviteLabel = fs.invitedAt > 0 ? t('fbRemindBtn') : t('fbInviteBtn');
+            extra.push(`<button type="button" class="btn btn-amber btn-sm" data-wecom-notify="${inviteKind}">${icon('bell')}<span>${esc(inviteLabel)}</span></button>`);
+          }
+          const sumLabel = fs.summarySentAt > 0 ? t('fbRepushSummaryBtn') : t('fbPushSummaryBtn');
+          extra.push(`<button type="button" class="btn btn-primary btn-sm" data-wecom-notify="feedback_summary">${icon('send')}<span>${esc(sumLabel)}</span></button>`);
+        }
+        extra.push(`<a class="btn btn-ghost btn-sm" href="/api/meetings/${encodeURIComponent(m.id)}/feedback/export.csv?lang=${encodeURIComponent(getLang())}">${icon('download')}<span>${esc(t('fbExportCsvBtn'))}</span></a>`);
+      }
+    }
     $('detailTabExtraActions').innerHTML = extra.join('');
 
     if (state.detailTab === 'checkins') renderDetailCheckins(m);
-    else renderDetailMinutes(m);
+    else if (state.detailTab === 'minutes') renderDetailMinutes(m);
+    else renderDetailFeedback(m);
   }
 
   function renderDetailCheckins(m) {
@@ -1743,6 +1880,190 @@
     await refreshData();
   }
 
+  function renderDetailFeedback(m) {
+    const pane = $('detailFeedbackPane');
+    if (!pane) return;
+
+    // 1. 普通参会人视图：仅展示个人填报状态与内容，严禁展示他人明细或整体均分
+    if (!m.canManageFeedback) {
+      const myFb = m.myFeedback;
+      const noticeText = m.feedbackAnonymous ? t('fbAnonComplianceNotice') : t('fbRealNameNotice');
+      if (!myFb) {
+        pane.innerHTML = `
+          <div class="fb-self-card">
+            <div class="fb-self-head">
+              <h4>${esc(t('fbMyStatusTitle'))}</h4>
+              <span class="pill pill-pending">${esc(t('feedbackPendingBadge'))}</span>
+            </div>
+            <p class="muted" style="font-size:13.5px;margin-bottom:10px">${esc(t('fbMyPendingHint'))}</p>
+            <div class="fb-notice ${m.feedbackAnonymous ? 'anon' : ''}">${icon('shield')}<span>${esc(noticeText)}</span></div>
+            <div style="margin-top:14px">
+              <a class="btn btn-primary" href="/feedback?id=${encodeURIComponent(m.id)}">${icon('star')}<span>${esc(t('fbOpenFormBtn'))}</span></a>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      const lockHint = myFb.canEdit
+        ? t('fbCanEditHint')
+        : (myFb.editLockedReason === 'summary_sent' ? t('fbLockedSummarySent') : t('fbLockedEditLimit'));
+      pane.innerHTML = `
+        <div class="fb-self-card">
+          <div class="fb-self-head">
+            <h4>${esc(t('fbMyStatusTitle'))}</h4>
+            <span class="pill pill-ok">${esc(t('feedbackSubmittedBadge'))}</span>
+          </div>
+          <div class="fb-self-scores">
+            <div class="fb-score-pill primary"><span>${esc(t('fbOverall'))}</span><strong>${myFb.overall}★</strong></div>
+            <div class="fb-score-pill"><span>${esc(t('fbContentScore'))}</span><strong>${myFb.contentScore}★</strong></div>
+            <div class="fb-score-pill"><span>${esc(t('fbInstructorScore'))}</span><strong>${myFb.instructorScore}★</strong></div>
+            <div class="fb-score-pill"><span>${esc(t('fbOrganizationScore'))}</span><strong>${myFb.organizationScore}★</strong></div>
+          </div>
+          ${myFb.takeaways ? `<div class="fb-text-item"><strong>${esc(t('fbTakeawaysShort'))}</strong><p>${esc(myFb.takeaways)}</p></div>` : ''}
+          ${myFb.suggestions ? `<div class="fb-text-item"><strong>${esc(t('fbSuggestionsShort'))}</strong><p>${esc(myFb.suggestions)}</p></div>` : ''}
+          <div class="fb-self-foot">
+            <span class="muted" style="font-size:12.5px">${esc(t('fbSubmitTimeLabel'))}：${esc(formatDateTime(myFb.updatedAt || myFb.submittedAt))} · ${esc(lockHint)}</span>
+            ${myFb.canEdit ? `<a class="btn btn-soft btn-sm" href="/feedback?id=${encodeURIComponent(m.id)}">${icon('edit')}<span>${esc(t('fbEditOnceBtn'))}</span></a>` : ''}
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    // 2. 管理者/培训负责人视图：完整回收进度、均分条、未填名单与明细列表
+    const fs = m.feedbackSummary || {};
+    const responses = m.feedbackResponses || [];
+    const revealedMap = state.revealedFeedbackByMeeting.get(m.id) || null;
+    const isRevealed = Boolean(revealedMap && m.canRevealAnonymousFeedback);
+
+    const statusTags = [];
+    if (fs.invitedAt > 0) {
+      statusTags.push(`<span class="pill pill-ok">${icon('bell')}<span>${esc(t('fbStatusInvitedAt', { time: formatDateTime(fs.invitedAt) }))}</span></span>`);
+    } else {
+      statusTags.push(`<span class="pill pill-muted">${icon('clock')}<span>${esc(t('fbStatusWaitEnd'))}</span></span>`);
+    }
+    if (fs.summarySentAt > 0) {
+      const trigLabel = fs.summaryTrigger ? ` · ${t('fbSummaryTrigger_' + fs.summaryTrigger)}` : '';
+      statusTags.push(`<span class="pill pill-manual">${icon('send')}<span>${esc(t('fbStatusSummarySent', { time: formatDateTime(fs.summarySentAt) }) + trigLabel)}</span></span>`);
+    }
+
+    const progressVal = fs.targetCount > 0
+      ? `${fs.submittedCount}/${fs.targetCount}`
+      : String(fs.submittedCount || 0);
+    const progressSub = fs.responseRate != null ? `${fs.responseRate}%` : '';
+
+    const dimBar = (label, val) => {
+      const pct = val != null ? Math.round((val / 5) * 100) : 0;
+      return `
+        <div class="fb-dim-card">
+          <div class="fb-dim-top">
+            <span>${esc(label)}</span>
+            <strong class="tabular">${val != null ? val + '★' : '–'}</strong>
+          </div>
+          <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+        </div>
+      `;
+    };
+
+    const pendingBox = fs.pendingUsers && fs.pendingUsers.length
+      ? `
+        <div class="absent-box" style="margin-bottom:14px">
+          <div style="font-size:12.5px;font-weight:700;color:var(--amber)">${esc(t('fbPendingListTitle', { n: fs.pendingUsers.length }))}</div>
+          <div class="absent-list">
+            ${fs.pendingUsers.map((u) => `
+              <span class="absent-chip">
+                ${avatarHtml(u.name, 'avatar-sm')}
+                <strong>${esc(shortUserName(u))}</strong>
+              </span>
+            `).join('')}
+          </div>
+        </div>
+      `
+      : (fs.allTargetsSubmitted
+        ? `<div class="fb-all-done-bar">${icon('checkCircle')}<span>${esc(t('fbAllSubmittedBanner'))}</span></div>`
+        : '');
+
+    const adminControls = (m.canRevealAnonymousFeedback && responses.length > 0)
+      ? `
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <button type="button" class="btn ${isRevealed ? 'btn-amber' : 'btn-ghost'} btn-sm" id="toggleRevealFeedbackBtn">
+            ${icon('eye')}<span>${esc(isRevealed ? t('fbHideRevealBtn') : t('fbRevealAdminBtn'))}</span>
+          </button>
+          ${isRevealed ? `<a class="btn btn-amber btn-sm" href="/api/meetings/${encodeURIComponent(m.id)}/feedback/export.csv?lang=${encodeURIComponent(getLang())}&reveal=1">${icon('download')}<span>${esc(t('fbExportRevealCsvBtn'))}</span></a>` : ''}
+        </div>
+      `
+      : '';
+
+    const respListHtml = responses.length
+      ? responses.map((r) => {
+        const revealed = isRevealed ? revealedMap.get(r.id) : null;
+        let authorHtml = '';
+        if (r.anonymous) {
+          authorHtml = `<span class="pill pill-muted">${esc(t('fbAnonAttendee'))}</span>`;
+          if (revealed) {
+            const realLabel = revealed.userName + (revealed.department ? ` · ${revealed.department}` : '');
+            authorHtml += `<span class="pill pill-late">${icon('shield')}<span>${esc(t('fbAdminTraceTag'))}: ${esc(realLabel)}</span></span>`;
+          }
+        } else {
+          const disp = getLang() === 'en' && r.userNameEn ? `${r.userNameEn} (${r.userName})` : (r.userName || '-');
+          authorHtml = `
+            <span class="person-cell">
+              ${avatarHtml(r.userName || '?', 'avatar-sm')}
+              <strong>${esc(disp)}</strong>
+              ${r.department ? `<span class="muted" style="font-size:12px">${esc(r.department)}</span>` : ''}
+            </span>
+          `;
+        }
+        return `
+          <div class="fb-resp-card">
+            <div class="fb-resp-head">
+              <div class="fb-resp-author">
+                ${authorHtml}
+                ${r.editCount > 0 ? `<span class="pill pill-muted">${esc(t('fbEditedTag'))}</span>` : ''}
+              </div>
+              <div class="fb-resp-meta">
+                <span class="fb-resp-overall tabular">${r.overall}★</span>
+                <span class="muted mono" style="font-size:12px">${esc(formatDateTime(r.updatedAt || r.submittedAt))}</span>
+              </div>
+            </div>
+            <div class="fb-resp-dims">
+              <span>${esc(t('fbStatContent'))} <strong class="tabular">${r.contentScore}★</strong></span>
+              <span>${esc(t('fbStatInstructor'))} <strong class="tabular">${r.instructorScore}★</strong></span>
+              <span>${esc(t('fbStatOrganization'))} <strong class="tabular">${r.organizationScore}★</strong></span>
+            </div>
+            ${r.takeaways ? `<div class="fb-text-item"><strong>${esc(t('fbTakeawaysShort'))}</strong><p>${esc(r.takeaways)}</p></div>` : ''}
+            ${r.suggestions ? `<div class="fb-text-item"><strong>${esc(t('fbSuggestionsShort'))}</strong><p>${esc(r.suggestions)}</p></div>` : ''}
+          </div>
+        `;
+      }).join('')
+      : `<div class="empty">${emptyStateHtml(t('fbNoResponsesYet'))}</div>`;
+
+    pane.innerHTML = `
+      <div class="fb-status-strip">${statusTags.join('')}</div>
+      ${fs.targetSource === 'expected_fallback' ? `<div class="field-hint" style="margin-bottom:10px">${esc(t('fbTargetFallbackNote'))}</div>` : ''}
+      <div class="fb-summary-grid">
+        <div class="fb-dim-card fb-dim-highlight">
+          <div class="fb-dim-top">
+            <span>${esc(t('fbStatProgress'))}</span>
+            <strong class="tabular">${esc(progressVal)}${progressSub ? ` <small>(${esc(progressSub)})</small>` : ''}</strong>
+          </div>
+          <div class="progress-track"><div class="progress-fill" style="width:${fs.responseRate || 0}%"></div></div>
+        </div>
+        ${dimBar(t('fbStatOverall'), fs.avgOverall)}
+        ${dimBar(t('fbStatContent'), fs.avgContent)}
+        ${dimBar(t('fbStatInstructor'), fs.avgInstructor)}
+        ${dimBar(t('fbStatOrganization'), fs.avgOrganization)}
+      </div>
+      ${pendingBox}
+      <div class="minutes-section-head" style="margin-bottom:10px">
+        <h4>${icon('star')}<span>${esc(t('fbResponsesTitle', { n: responses.length }))}</span></h4>
+        ${adminControls}
+      </div>
+      <div class="fb-resp-list">${respListHtml}</div>
+    `;
+  }
+
   /* ------------------------------ 人工补签/嘉宾弹窗 ------------------------------ */
 
   function openManualModal() {
@@ -1902,6 +2223,9 @@
     const openMinutes = ev.target.closest('[data-open-minutes]');
     if (openMinutes) { openDetailModal(openMinutes.dataset.openMinutes, 'minutes'); return; }
 
+    const openFeedback = ev.target.closest('[data-open-feedback]');
+    if (openFeedback) { openDetailModal(openFeedback.dataset.openFeedback, 'feedback'); return; }
+
     const expChip = ev.target.closest('[data-toggle-expected]');
     if (expChip) {
       const id = expChip.dataset.toggleExpected;
@@ -1916,6 +2240,53 @@
       if (state.formRecorderIds.has(id)) state.formRecorderIds.delete(id);
       else state.formRecorderIds.add(id);
       renderMeetingFormChips();
+      return;
+    }
+    const trOwnerChip = ev.target.closest('[data-toggle-training-owner]');
+    if (trOwnerChip) {
+      const id = trOwnerChip.dataset.toggleTrainingOwner;
+      if (state.formTrainingOwnerIds.has(id)) state.formTrainingOwnerIds.delete(id);
+      else state.formTrainingOwnerIds.add(id);
+      renderMeetingFormChips();
+      return;
+    }
+
+    if (ev.target.closest('#copyFeedbackLinkBtn')) {
+      const m = currentDetailMeeting();
+      if (!m) return;
+      const link = `${location.origin}/feedback?id=${encodeURIComponent(m.id)}`;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(link).then(() => toast(t('copied'))).catch(() => toast(link));
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = link;
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); toast(t('copied')); } catch (e) { toast(link); }
+        ta.remove();
+      }
+      return;
+    }
+
+    if (ev.target.closest('#toggleRevealFeedbackBtn')) {
+      const m = currentDetailMeeting();
+      if (!m || !m.canRevealAnonymousFeedback) return;
+      if (state.revealedFeedbackByMeeting.has(m.id)) {
+        state.revealedFeedbackByMeeting.delete(m.id);
+        renderDetailModal();
+        return;
+      }
+      if (!confirm(t('fbRevealConfirm'))) return;
+      api('POST', `/api/meetings/${encodeURIComponent(m.id)}/feedback/reveal`, {})
+        .then((res) => {
+          const map = new Map();
+          for (const item of (res.identities || [])) map.set(item.id, item);
+          state.revealedFeedbackByMeeting.set(m.id, map);
+          toast(t('fbRevealSuccess'));
+          renderDetailModal();
+          return refreshData();
+        })
+        .catch((e) => toast(e.message, true));
       return;
     }
 
@@ -1952,7 +2323,10 @@
       if (!m) return;
       notifyBtn.disabled = true;
       api('POST', `/api/meetings/${encodeURIComponent(m.id)}/notify`, { kind: notifyBtn.dataset.wecomNotify })
-        .then((r) => toast(t('notifySent', { n: r.sentCount || 0 })))
+        .then((r) => {
+          toast(t('notifySent', { n: r.sentCount || 0 }));
+          return refreshData();
+        })
         .catch((e) => toast(e.message, true))
         .finally(() => { notifyBtn.disabled = false; });
       return;
@@ -2201,6 +2575,7 @@
   // 会议表单
   $('newMeetingBtn').addEventListener('click', () => openMeetingModal(null));
   $('mQrMode').addEventListener('change', updateQrRefreshVisibility);
+  if ($('mType')) $('mType').addEventListener('change', updateTrainingSectionVisibility);
   $('selAllExpected').addEventListener('click', () => {
     state.formExpectedIds = new Set(state.users.filter((u) => u.active).map((u) => u.id));
     renderMeetingFormChips();
@@ -2213,13 +2588,24 @@
     state.formRecorderIds.clear();
     renderMeetingFormChips();
   });
+  if ($('selNoneTrainingOwners')) {
+    $('selNoneTrainingOwners').addEventListener('click', () => {
+      state.formTrainingOwnerIds.clear();
+      renderMeetingFormChips();
+    });
+  }
   $('pickExpectedWecomBtn').addEventListener('click', () => openWecomOrgModal('expected'));
+  if ($('pickTrainingOwnerWecomBtn')) {
+    $('pickTrainingOwnerWecomBtn').addEventListener('click', () => openWecomOrgModal('trainingOwners'));
+  }
 
   $('meetingForm').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const id = $('mId').value;
+    const meetingType = $('mType') ? $('mType').value : 'regular';
     const payload = {
       title: $('mTitle').value.trim(),
+      meetingType,
       date: $('mDate').value,
       startTime: $('mStart').value,
       endTime: $('mEnd').value,
@@ -2232,6 +2618,8 @@
       allowWalkIn: $('mAllowWalkIn').checked,
       expectedUserIds: [...state.formExpectedIds],
       recorderIds: [...state.formRecorderIds],
+      trainingOwnerIds: meetingType === 'training' ? [...state.formTrainingOwnerIds] : [],
+      feedbackAnonymous: meetingType === 'training' && $('mFeedbackAnonymous') ? $('mFeedbackAnonymous').checked : false,
       agenda: $('mAgenda').value.trim()
     };
     if (state.wecomEnabled) {
@@ -2357,6 +2745,9 @@
       await refreshData();
       if (state.orgTarget === 'expected') {
         for (const item of (res.users || [])) state.formExpectedIds.add(item.userId);
+        renderMeetingFormChips();
+      } else if (state.orgTarget === 'trainingOwners') {
+        for (const item of (res.users || [])) state.formTrainingOwnerIds.add(item.userId);
         renderMeetingFormChips();
       }
       closeModal('wecomOrgModal');
