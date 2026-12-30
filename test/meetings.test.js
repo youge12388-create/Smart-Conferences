@@ -521,6 +521,7 @@ test('培训反馈评分默认满分、匿名脱敏、定时触发判定、企�
   assert.ok(invCard.url.endsWith('/feedback?id=m_tr2'));
   assert.ok(invCard.buttonText.length <= 4);
   assert.ok(invCard.description.includes('匿名反馈'));
+  assert.ok(!invCard.description.includes('默认 5 星'));
 
   const sumCard = meetings.buildTrainingFeedbackSummaryCard(m, viewOwner.feedbackSummary, { baseUrl: 'https://sign.example.com', trigger: 'timeout_24h' });
   assert.ok(sumCard.url.endsWith('/?meeting=m_tr2&view=feedback'));

@@ -2042,39 +2042,6 @@ html[data-theme="ivory-violet"] .checkin-meta .meta-item .ico { color: #DDD6FE; 
   gap: 7px;
   flex-wrap: wrap;
 }
-.fb-notice {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 9px 12px;
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  color: var(--ink-2);
-  font-size: 12.5px;
-  line-height: 1.5;
-  margin-bottom: 10px;
-}
-.fb-notice.anon {
-  background: var(--violet-soft);
-  border-color: var(--violet-border);
-  color: var(--violet);
-}
-.fb-notice .ico {
-  margin-top: 2px;
-  flex: none;
-}
-.fb-default-tip {
-  font-size: 12.5px;
-  color: var(--ink-2);
-  background: var(--primary-soft);
-  border: 1px solid var(--primary-border);
-  color: var(--primary);
-  border-radius: var(--radius-sm);
-  padding: 7px 11px;
-  margin-bottom: 14px;
-  font-weight: 500;
-}
 .fb-rating-block {
   display: flex;
   flex-direction: column;

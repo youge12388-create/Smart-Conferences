@@ -18,8 +18,7 @@
     mic: '<path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4M8 23h8"/>',
     check: '<path d="M20 6L9 17l-5-5" stroke-width="2.5"/>',
     alert: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
-    xCircle: '<circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/>',
-    shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/>'
+    xCircle: '<circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/>'
   };
 
   const STAR_SVG = '<svg viewBox="0 0 24 24" class="star-svg"><path d="M12 2.5l2.9 5.9 6.5.95-4.7 4.58 1.11 6.47L12 17.34l-5.81 3.06 1.11-6.47-4.7-4.58 6.5-.95L12 2.5z"/></svg>';
@@ -244,15 +243,6 @@
     av.textContent = (String(info.user.name || '?').trim()[0] || '?').toUpperCase();
     $('fbUserName').textContent = info.user.name + (info.user.nameEn ? ` (${info.user.nameEn})` : '');
     $('fbUserDept').textContent = info.user.department || '';
-
-    const notice = $('fbPrivacyNotice');
-    if (info.meeting && info.meeting.feedbackAnonymous) {
-      notice.className = 'fb-notice anon';
-      notice.innerHTML = `${icon('shield')}<span>${esc(t('fbAnonComplianceNotice'))}</span>`;
-    } else {
-      notice.className = 'fb-notice';
-      notice.innerHTML = `${icon('shield')}<span>${esc(t('fbRealNameNotice'))}</span>`;
-    }
 
     $('fbCancelEditBtn').classList.toggle('hidden', !state.editing);
     $('fbSubmitBtn').disabled = state.submitting;

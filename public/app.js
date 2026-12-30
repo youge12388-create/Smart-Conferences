@@ -1893,7 +1893,6 @@
     // 1. 普通参会人视图：仅展示个人填报状态与内容，严禁展示他人明细或整体均分
     if (!m.canManageFeedback) {
       const myFb = m.myFeedback;
-      const noticeText = m.feedbackAnonymous ? t('fbAnonComplianceNotice') : t('fbRealNameNotice');
       if (!myFb) {
         pane.innerHTML = `
           <div class="fb-self-card">
@@ -1901,9 +1900,8 @@
               <h4>${esc(t('fbMyStatusTitle'))}</h4>
               <span class="pill pill-pending">${esc(t('feedbackPendingBadge'))}</span>
             </div>
-            <p class="muted" style="font-size:13.5px;margin-bottom:10px">${esc(t('fbMyPendingHint'))}</p>
-            <div class="fb-notice ${m.feedbackAnonymous ? 'anon' : ''}">${icon('shield')}<span>${esc(noticeText)}</span></div>
-            <div style="margin-top:14px">
+            <p class="muted" style="font-size:13.5px;margin-bottom:4px">${esc(t('fbMyPendingHint'))}</p>
+            <div>
               <a class="btn btn-primary" href="/feedback?id=${encodeURIComponent(m.id)}">${icon('star')}<span>${esc(t('fbOpenFormBtn'))}</span></a>
             </div>
           </div>
