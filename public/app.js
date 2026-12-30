@@ -1332,13 +1332,10 @@
     if (sum && sum.error) {
       $('wecomSyncSubText').innerHTML = `<span class="text-danger">${esc(sum.error)}</span>`;
     } else if (sum && lastAt) {
-      const extra = sum.filteredInactiveCount
-        ? ` · ${t('wecomOrgFilteredHint', { n: sum.filteredInactiveCount })}`
-        : '';
       $('wecomSyncSubText').textContent = t('syncWecomSummaryTag', {
         active: sum.activeWecomCount || 0,
         departed: sum.departed || 0
-      }) + extra;
+      });
     } else {
       $('wecomSyncSubText').textContent = '';
     }
@@ -1557,7 +1554,7 @@
       return;
     }
     const n = countFormWecomTargets();
-    hint.textContent = n > 0 ? t('fWecomNotifyTargetCount', { n }) : t('fWecomNotifyNoTarget');
+    hint.textContent = n > 0 ? t('fWecomNotifyTargetCount', { n }) : '';
   }
 
   function updateQrRefreshVisibility() {
@@ -1812,9 +1809,13 @@
 
   function renderDetailMinutes(m) {
     const min = m.minutes || { content: '', attachments: [] };
-    $('minutesUpdatedMeta').textContent = min.updatedAt
-      ? t('minutesUpdatedBy', { name: min.updatedByName || '-', time: formatDateTime(min.updatedAt) })
-      : '';
+    const metaEl = $('minutesUpdatedMeta');
+    if (metaEl) {
+      metaEl.textContent = min.updatedAt
+        ? t('minutesUpdatedBy', { name: min.updatedByName || '-', time: formatDateTime(min.updatedAt) })
+        : '';
+      metaEl.classList.toggle('hidden', !min.updatedAt);
+    }
 
     $('minutesEditToggleBtn').classList.toggle('hidden', !m.canManageMinutes || state.minutesEditing);
     $('minutesReadonly').classList.toggle('hidden', state.minutesEditing);
@@ -1909,9 +1910,6 @@
         return;
       }
 
-      const lockHint = myFb.canEdit
-        ? t('fbCanEditHint')
-        : (myFb.editLockedReason === 'summary_sent' ? t('fbLockedSummarySent') : t('fbLockedEditLimit'));
       pane.innerHTML = `
         <div class="fb-self-card">
           <div class="fb-self-head">
@@ -1925,7 +1923,7 @@
           ${myFb.takeaways ? `<div class="fb-text-item"><strong>${esc(t('fbTakeawaysShort'))}</strong><p>${esc(myFb.takeaways)}</p></div>` : ''}
           ${myFb.suggestions ? `<div class="fb-text-item"><strong>${esc(t('fbSuggestionsShort'))}</strong><p>${esc(myFb.suggestions)}</p></div>` : ''}
           <div class="fb-self-foot">
-            <span class="muted" style="font-size:12.5px">${esc(t('fbSubmitTimeLabel'))}：${esc(formatDateTime(myFb.updatedAt || myFb.submittedAt))} · ${esc(lockHint)}</span>
+            <span class="muted" style="font-size:12.5px">${esc(t('fbSubmitTimeLabel'))}：${esc(formatDateTime(myFb.updatedAt || myFb.submittedAt))}</span>
             ${myFb.canEdit ? `<a class="btn btn-soft btn-sm" href="/feedback?id=${encodeURIComponent(m.id)}">${icon('edit')}<span>${esc(t('fbEditOnceBtn'))}</span></a>` : ''}
           </div>
         </div>
@@ -1946,8 +1944,7 @@
       statusTags.push(`<span class="pill pill-muted">${icon('clock')}<span>${esc(t('fbStatusWaitEnd'))}</span></span>`);
     }
     if (fs.summarySentAt > 0) {
-      const trigLabel = fs.summaryTrigger ? ` · ${t('fbSummaryTrigger_' + fs.summaryTrigger)}` : '';
-      statusTags.push(`<span class="pill pill-manual">${icon('send')}<span>${esc(t('fbStatusSummarySent', { time: formatDateTime(fs.summarySentAt) }) + trigLabel)}</span></span>`);
+      statusTags.push(`<span class="pill pill-manual">${icon('send')}<span>${esc(t('fbStatusSummarySent', { time: formatDateTime(fs.summarySentAt) }))}</span></span>`);
     }
 
     const progressVal = fs.targetCount > 0
@@ -2038,7 +2035,6 @@
 
     pane.innerHTML = `
       <div class="fb-status-strip">${statusTags.join('')}</div>
-      ${fs.targetSource === 'expected_fallback' ? `<div class="field-hint" style="margin-bottom:10px">${esc(t('fbTargetFallbackNote'))}</div>` : ''}
       <div class="fb-summary-grid">
         <div class="fb-dim-card fb-dim-highlight">
           <div class="fb-dim-top">
@@ -2094,10 +2090,9 @@
     try {
       state.orgData = await api('GET', '/api/wecom/org' + (forceRefresh ? '?refresh=1' : ''));
       if ($('wecomOrgMeta') && state.orgData) {
-        const parts = [];
-        if (state.orgData.fetchedAt) parts.push(t('wecomOrgFetchedAt', { time: formatTimeSec(state.orgData.fetchedAt) }));
-        if (state.orgData.filteredInactiveCount) parts.push(t('wecomOrgFilteredHint', { n: state.orgData.filteredInactiveCount }));
-        $('wecomOrgMeta').textContent = parts.join(' · ');
+        $('wecomOrgMeta').textContent = state.orgData.fetchedAt
+          ? t('wecomOrgFetchedAt', { time: formatTimeSec(state.orgData.fetchedAt) })
+          : '';
       }
       renderOrgTree();
     } catch (e) {

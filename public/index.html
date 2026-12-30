@@ -28,12 +28,12 @@
       <div class="login-preview-card">
         <div class="login-preview-head">
           <span class="login-live-tag">LIVE WORKSPACE</span>
-          <span class="mono">WeCom · SSE</span>
+          <span class="mono">WeCom · Live</span>
         </div>
         <ul class="login-feature-list">
           <li>
             <span class="login-feature-badge"><svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 17h3v3M20 14v3h-3"/></svg></span>
-            <span data-i18n="loginFeat1">会议室大屏动态防代签码，SSE 毫秒级上墙</span>
+            <span data-i18n="loginFeat1">会议室大屏动态防代签码，扫码实时上墙</span>
           </li>
           <li>
             <span class="login-feature-badge"><svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg></span>
@@ -518,7 +518,7 @@
       <div class="form-row">
         <div class="field grow">
           <div class="field-head">
-            <span data-i18n="fExpected">应到人员（留空则开放全员扫码）</span>
+            <span data-i18n="fExpected">应到人员（留空不限）</span>
             <div>
               <button type="button" id="pickExpectedWecomBtn" class="btn-link hidden" data-i18n="pickWecomOrg">从企业微信组织架构选人</button>
               <button type="button" id="selAllExpected" class="btn-link" data-i18n="selectAll">全选</button>
@@ -537,7 +537,7 @@
       <div class="form-row">
         <div class="field grow">
           <div class="field-head">
-            <span data-i18n="fRecorders">指定纪要负责人（可共同管理本场签到与上传纪要）</span>
+            <span data-i18n="fRecorders">纪要负责人</span>
             <button type="button" id="selNoneRecorders" class="btn-link" data-i18n="selectNone">清空</button>
           </div>
           <div id="mRecorderChips" class="chip-group"></div>
@@ -551,7 +551,7 @@
         <div class="form-row" style="margin-bottom:8px">
           <div class="field grow">
             <div class="field-head">
-              <span data-i18n="fTrainingOwners">培训负责人（接收反馈汇总，不选默认会议发起人）</span>
+              <span data-i18n="fTrainingOwners">培训负责人（默认发起人）</span>
               <div>
                 <button type="button" id="pickTrainingOwnerWecomBtn" class="btn-link hidden" data-i18n="pickWecomOrg">从企业微信组织架构选人</button>
                 <button type="button" id="selNoneTrainingOwners" class="btn-link" data-i18n="selectNone">清空</button>
@@ -562,9 +562,8 @@
         </div>
         <label class="checkbox-row">
           <input id="mFeedbackAnonymous" type="checkbox">
-          <span data-i18n="fFeedbackAnonymous">匿名反馈（培训负责人不可见提交人姓名，仅系统管理员可合规追溯）</span>
+          <span data-i18n="fFeedbackAnonymous">匿名反馈（隐藏提交人姓名）</span>
         </label>
-        <div class="field-hint" data-i18n="fTrainingAutoHint">培训结束后自动向已签到人员推企微反馈卡；全员交齐或发出满 24 小时后自动推汇总卡给培训负责人。</div>
       </div>
       <div class="form-row">
         <label class="field grow">
@@ -641,13 +640,7 @@
 
     <!-- 会议纪要视图 -->
     <div id="detailMinutesPane" class="hidden">
-      <div class="minutes-banner">
-        <span style="display:inline-flex;align-items:center;gap:7px">
-          <svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h4"/></svg>
-          <span data-i18n="minutesBanner">会议纪要由相关人员手动上传或粘贴归档（本系统不录音、不转写）。</span>
-        </span>
-        <span id="minutesUpdatedMeta" style="font-size:12px;font-weight:500"></span>
-      </div>
+      <div id="minutesUpdatedMeta" class="field-hint hidden" style="margin-bottom:10px"></div>
       <div class="minutes-section">
         <div class="minutes-section-head">
           <h4>

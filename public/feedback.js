@@ -147,7 +147,7 @@
     $('fbResultActions').innerHTML = `<a class="btn btn-primary btn-block" href="/${meeting ? '?meeting=' + encodeURIComponent(meeting.id) : ''}">${esc(t('checkinGoHome'))}</a>`;
   }
 
-  function showSubmittedReceipt(fb, { justSubmitted = false, isEdit = false, summaryAutoSent = false } = {}) {
+  function showSubmittedReceipt(fb, { justSubmitted = false, isEdit = false } = {}) {
     const info = state.info;
     const meeting = info && info.meeting;
     hideAllSections();
@@ -161,18 +161,7 @@
     } else {
       $('fbResultTitle').textContent = t('fbAlreadySubmittedTitle');
     }
-
-    const descParts = [t('fbSavedLocationHint')];
-    if (summaryAutoSent) {
-      descParts.push(t('fbAllSubmittedSummaryHint'));
-    } else if (fb.canEdit) {
-      descParts.push(t('fbCanEditHint'));
-    } else if (fb.editLockedReason === 'summary_sent') {
-      descParts.push(t('fbLockedSummarySent'));
-    } else if (fb.editLockedReason === 'edit_limit_reached') {
-      descParts.push(t('fbLockedEditLimit'));
-    }
-    $('fbResultDesc').textContent = descParts.join(' ');
+    $('fbResultDesc').textContent = t('fbReceiptThanks');
 
     const receipt = $('fbReceipt');
     receipt.classList.remove('hidden');
