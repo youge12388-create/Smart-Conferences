@@ -399,7 +399,7 @@ test('培训会议字段校验、权限边界与目标受众兜底逻辑', () =>
       { userId: 'u_3', status: 'manual' },
       { userId: '', status: 'manual', kind: 'guest' }
     ],
-    feedback: { responses: [{ id: 'fb_1', userId: 'u_1', overall: 5, contentScore: 5, instructorScore: 5, organizationScore: 5 }] }
+    feedback: { responses: [{ id: 'fb_1', userId: 'u_1', overall: 5 }] }
   };
   const t1 = meetings.getFeedbackTargetUsers(withCheckins, users);
   assert.equal(t1.source, 'checked_in');
@@ -418,12 +418,9 @@ test('培训反馈评分默认满分、匿名脱敏、定时触发判定、企�
   const def = meetings.cleanFeedbackInput({});
   assert.equal(def.error, undefined);
   assert.equal(def.feedback.overall, 5);
-  assert.equal(def.feedback.contentScore, 5);
-  assert.equal(def.feedback.instructorScore, 5);
-  assert.equal(def.feedback.organizationScore, 5);
   assert.ok(meetings.cleanFeedbackInput({ overall: 0 }).error);
   assert.ok(meetings.cleanFeedbackInput({ overall: 6 }).error);
-  assert.ok(meetings.cleanFeedbackInput({ contentScore: 4.5 }).error);
+  assert.ok(meetings.cleanFeedbackInput({ overall: 4.5 }).error);
 
   const users = [
     { id: 'u_1', name: '张三', department: '研发部', active: true, wecomUserId: 'zs' },
@@ -460,9 +457,6 @@ test('培训反馈评分默认满分、匿名脱敏、定时触发判定、企�
           userName: '张三',
           department: '研发部',
           overall: 4,
-          contentScore: 5,
-          instructorScore: 4,
-          organizationScore: 3,
           takeaways: '案例很实用',
           suggestions: '=cmd|calc 建议加实操',
           submittedAt: Date.parse('2026-12-08T16:05:00+08:00'),
@@ -490,10 +484,25 @@ test('培训反馈评分默认满分、匿名脱敏、定时触发判定、企�
   assert.equal(viewOwner.feedbackResponses[0].anonymous, true);
   assert.equal(viewOwner.feedbackResponses[0].userName, undefined);
 
-  // 管理员拥有合规追溯权限标记，但常规载荷默认仍脱敏
-  const viewAdmin = meetings.sanitizeMeeting(m, { id: 'u_admin', role: 'admin' }, users);
+  // 默认未配置 superAdminWecomUserId 时，仅 u_admin 拥有合规追溯权限，普通 admin 不可见
+  const viewAdmin = meetings.sanitizeMeeting(m, { id: 'u_admin', role: 'admin', active: true }, users);
   assert.equal(viewAdmin.canRevealAnonymousFeedback, true);
   assert.equal(viewAdmin.feedbackResponses[0].userName, undefined);
+
+  const viewRegularAdmin = meetings.sanitizeMeeting(m, { id: 'u_other_admin', role: 'admin', active: true, wecomUserId: 'Lucy' }, users);
+  assert.equal(viewRegularAdmin.canRevealAnonymousFeedback, false);
+
+  // 配置 superAdminWecomUserId 后，仅匹配该企微 ID 的活跃管理员（如 Leo/youfengyi）可见，u_admin 与其他管理员均不可见
+  const superCfg = { superAdminWecomUserId: 'youfengyi' };
+  const leo = { id: 'u_leo', role: 'admin', active: true, wecomUserId: 'YouFengYi' };
+  const otherAdmin = { id: 'u_lucy', role: 'admin', active: true, wecomUserId: 'LiuLiFang' };
+  assert.equal(meetings.isSuperAdmin(leo, superCfg), true);
+  assert.equal(meetings.isSuperAdmin(otherAdmin, superCfg), false);
+  assert.equal(meetings.isSuperAdmin({ id: 'u_admin', role: 'admin', active: true, wecomUserId: '' }, superCfg), false);
+  assert.equal(meetings.isSuperAdmin({ ...leo, active: false }, superCfg), false);
+  assert.equal(meetings.isSuperAdmin({ ...leo, role: 'member' }, superCfg), false);
+  assert.equal(meetings.sanitizeMeeting(m, leo, users, { superAdminConfig: superCfg }).canRevealAnonymousFeedback, true);
+  assert.equal(meetings.sanitizeMeeting(m, otherAdmin, users, { superAdminConfig: superCfg }).canRevealAnonymousFeedback, false);
 
   // 邀请定时触发判定：同时间档不重复；未到结束时间不触发
   assert.equal(meetings.getFeedbackInviteDueInfo(m, Date.parse('2026-12-08T16:10:00+08:00')), null);
@@ -518,8 +527,10 @@ test('培训反馈评分默认满分、匿名脱敏、定时触发判定、企�
   assert.ok(sumCard.buttonText.length <= 4);
   assert.ok(!sumCard.description.includes('张三'), 'anonymous summary card must not leak submitter name');
 
-  // CSV 导出：默认匿名脱敏且防公式注入；仅管理员 reveal 时带实名
+  // CSV 导出：默认匿名脱敏、单项评分且防公式注入；仅管理员 reveal 时带实名
   const anonCsv = meetings.buildFeedbackCsv(m, users, 'zh', { includeIdentity: false });
+  assert.ok(anonCsv.includes('满意度评分(1-5)'));
+  assert.ok(!anonCsv.includes('内容实用性'));
   assert.ok(anonCsv.includes('匿名参会人'));
   assert.ok(!anonCsv.includes('张三'));
   assert.ok(anonCsv.includes("'=cmd|calc"));

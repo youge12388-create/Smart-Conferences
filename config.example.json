@@ -1,7 +1,8 @@
 {
   "_说明": "复制本文件为 config.json 并填入真实值。留空/不创建 config.json 时，企业微信功能自动关闭，工具以本地模式运行（支持账号密码登录与本地扫码测试）。",
   "auth": {
-    "defaultPassword": "ms@123456"
+    "defaultPassword": "ms@123456",
+    "superAdminWecomUserId": ""
   },
   "wecom": {
     "corpId": "wwXXXXXXXXXXXXXXXX",

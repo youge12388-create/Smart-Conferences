@@ -1,7 +1,7 @@
 /* ============================================================
    MeetingSign 手机端培训反馈页脚本 (/feedback?id=<id>)
    - 企微内未登录自动 OAuth 授权回跳
-   - 4 项评分默认 5 星满分，按需点选调低
+   - 单项五星满意度评分默认 5 星满分，按需调整即可提交
    - 支持汇总推送前修改 1 次；清晰展示匿名合规提示与去向回执
    ============================================================ */
 (function () {
@@ -23,18 +23,12 @@
   };
 
   const STAR_SVG = '<svg viewBox="0 0 24 24" class="star-svg"><path d="M12 2.5l2.9 5.9 6.5.95-4.7 4.58 1.11 6.47L12 17.34l-5.81 3.06 1.11-6.47-4.7-4.58 6.5-.95L12 2.5z"/></svg>';
-  const SCORE_FIELDS = ['overall', 'contentScore', 'instructorScore', 'organizationScore'];
 
   const state = {
     info: null,
     editing: false,
     submitting: false,
-    scores: {
-      overall: 5,
-      contentScore: 5,
-      instructorScore: 5,
-      organizationScore: 5
-    }
+    score: 5
   };
 
   function $(id) { return document.getElementById(id); }
@@ -115,35 +109,28 @@
   }
 
   function renderStars() {
-    for (const field of SCORE_FIELDS) {
-      const val = state.scores[field] || 5;
-      const row = document.querySelector(`[data-star-field="${field}"]`);
-      if (row) {
-        row.innerHTML = [1, 2, 3, 4, 5].map((n) => `
-          <button
-            type="button"
-            class="star-btn ${n <= val ? 'active' : ''}"
-            data-star-set="${field}:${n}"
-            aria-label="${n}"
-            aria-pressed="${n <= val ? 'true' : 'false'}"
-          >${STAR_SVG}</button>
-        `).join('');
-      }
-      const badge = $('scoreText_' + field);
-      if (badge) {
-        badge.textContent = `${val}★ · ${scoreWord(val)}`;
-        badge.className = 'fb-score-badge ' + (val <= 2 ? 'low' : (val === 3 ? 'mid' : 'high'));
-      }
+    const val = state.score || 5;
+    const row = document.querySelector('[data-star-field="overall"]');
+    if (row) {
+      row.innerHTML = [1, 2, 3, 4, 5].map((n) => `
+        <button
+          type="button"
+          class="star-btn ${n <= val ? 'active' : ''}"
+          data-star-set="${n}"
+          aria-label="${n}"
+          aria-pressed="${n <= val ? 'true' : 'false'}"
+        >${STAR_SVG}</button>
+      `).join('');
+    }
+    const badge = $('scoreText_overall');
+    if (badge) {
+      badge.textContent = `${val}★ · ${scoreWord(val)}`;
+      badge.className = 'fb-score-badge ' + (val <= 2 ? 'low' : (val === 3 ? 'mid' : 'high'));
     }
   }
 
   function loadScoresFromFeedback(fb) {
-    state.scores = {
-      overall: (fb && fb.overall) || 5,
-      contentScore: (fb && fb.contentScore) || 5,
-      instructorScore: (fb && fb.instructorScore) || 5,
-      organizationScore: (fb && fb.organizationScore) || 5
-    };
+    state.score = (fb && fb.overall) || 5;
     $('fbTakeaways').value = (fb && fb.takeaways) || '';
     $('fbSuggestions').value = (fb && fb.suggestions) || '';
     renderStars();
@@ -192,9 +179,6 @@
     receipt.classList.remove('hidden');
     receipt.innerHTML = `
       <div class="checkin-receipt-row"><span class="muted">${esc(t('fbOverall'))}</span><strong class="fb-star-val">${fb.overall}★ · ${esc(scoreWord(fb.overall))}</strong></div>
-      <div class="checkin-receipt-row"><span class="muted">${esc(t('fbContentScore'))}</span><span class="tabular">${fb.contentScore}★</span></div>
-      <div class="checkin-receipt-row"><span class="muted">${esc(t('fbInstructorScore'))}</span><span class="tabular">${fb.instructorScore}★</span></div>
-      <div class="checkin-receipt-row"><span class="muted">${esc(t('fbOrganizationScore'))}</span><span class="tabular">${fb.organizationScore}★</span></div>
       ${fb.takeaways ? `<div class="fb-receipt-text"><span class="muted">${esc(t('fbTakeawaysShort'))}</span><p>${esc(fb.takeaways)}</p></div>` : ''}
       ${fb.suggestions ? `<div class="fb-receipt-text"><span class="muted">${esc(t('fbSuggestionsShort'))}</span><p>${esc(fb.suggestions)}</p></div>` : ''}
       <div class="checkin-receipt-row"><span class="muted">${esc(t('fbSubmitTimeLabel'))}</span><span class="mono">${esc(formatDateTime(fb.updatedAt || fb.submittedAt))}</span></div>
@@ -303,10 +287,9 @@
   document.addEventListener('click', (ev) => {
     const starBtn = ev.target.closest('[data-star-set]');
     if (starBtn) {
-      const [field, rawVal] = starBtn.dataset.starSet.split(':');
-      const n = Number(rawVal);
-      if (SCORE_FIELDS.includes(field) && n >= 1 && n <= 5) {
-        state.scores[field] = n;
+      const n = Number(starBtn.dataset.starSet);
+      if (n >= 1 && n <= 5) {
+        state.score = n;
         renderStars();
       }
     }
@@ -325,10 +308,7 @@
     $('fbSubmitBtn').textContent = t('fbSubmitting');
     try {
       const res = await api('POST', `/api/feedback/${encodeURIComponent(meetingId)}`, {
-        overall: state.scores.overall,
-        contentScore: state.scores.contentScore,
-        instructorScore: state.scores.instructorScore,
-        organizationScore: state.scores.organizationScore,
+        overall: state.score,
         takeaways: $('fbTakeaways').value.trim(),
         suggestions: $('fbSuggestions').value.trim()
       });

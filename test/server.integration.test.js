@@ -635,10 +635,12 @@ test('企微通知闭环：建会立即通知、临近开会防连弹、会前5�
 
 test('培训反馈核心闭环：三角色权限隔离、匿名与管理员合规追溯、1次修改上限与导出CSV', async () => {
   const admin = await loginAs('管理员');
+  const regularAdminRes = await api('POST', '/api/users', { cookie: admin.cookie, body: { name: '普通管理员小刘', nameEn: 'RegAdminLiu', department: '人事行政部', role: 'admin' } });
   const orgRes = await api('POST', '/api/users', { cookie: admin.cookie, body: { name: '培训发起人', nameEn: 'OrgA', department: '培训中心' } });
   const ownerRes = await api('POST', '/api/users', { cookie: admin.cookie, body: { name: '培训负责人小赵', nameEn: 'TrainerZhao', department: 'HR' } });
   const trainee1Res = await api('POST', '/api/users', { cookie: admin.cookie, body: { name: '学员小钱', nameEn: 'TraineeQian', department: '研发部' } });
   const trainee2Res = await api('POST', '/api/users', { cookie: admin.cookie, body: { name: '学员小孙', nameEn: 'TraineeSun', department: '产品部' } });
+  const regularAdmin = await loginAs('RegAdminLiu');
   const org = await loginAs('OrgA');
   const owner = await loginAs('TrainerZhao');
   const trainee1 = await loginAs('TraineeQian');
@@ -677,7 +679,7 @@ test('培训反馈核心闭环：三角色权限隔离、匿名与管理员合�
   // 学员1 提交默认 5 星满分反馈
   const sub1 = await api('POST', `/api/feedback/${trId}`, {
     cookie: trainee1.cookie,
-    body: { overall: 5, contentScore: 5, instructorScore: 5, organizationScore: 5, takeaways: '学会了防钓鱼识别', suggestions: '' }
+    body: { overall: 5, takeaways: '学会了防钓鱼识别', suggestions: '' }
   });
   assert.equal(sub1.status, 200, sub1.text);
   assert.equal(sub1.json.isEdit, false);
@@ -686,7 +688,7 @@ test('培训反馈核心闭环：三角色权限隔离、匿名与管理员合�
   // 学员1 允许修改 1 次，修改后锁定
   const edit1 = await api('POST', `/api/feedback/${trId}`, {
     cookie: trainee1.cookie,
-    body: { overall: 4, contentScore: 5, instructorScore: 4, organizationScore: 4, takeaways: '案例很清晰', suggestions: '=HYPERLINK("bad") 建议加分组演练' }
+    body: { overall: 4, takeaways: '案例很清晰', suggestions: '=HYPERLINK("bad") 建议加分组演练' }
   });
   assert.equal(edit1.status, 200, edit1.text);
   assert.equal(edit1.json.isEdit, true);
@@ -696,7 +698,7 @@ test('培训反馈核心闭环：三角色权限隔离、匿名与管理员合�
   // 学员1 第 2 次修改被拒绝
   const edit2 = await api('POST', `/api/feedback/${trId}`, {
     cookie: trainee1.cookie,
-    body: { overall: 3, contentScore: 3, instructorScore: 3, organizationScore: 3 }
+    body: { overall: 3 }
   });
   assert.equal(edit2.status, 400);
   assert.equal(edit2.json.code, 'edit_limit_reached');
@@ -727,7 +729,22 @@ test('培训反馈核心闭环：三角色权限隔离、匿名与管理员合�
   assert.ok(!ownerCsv.text.includes('学员小钱'));
   assert.ok(ownerCsv.text.includes("'=HYPERLINK"));
 
-  // 权限隔离验证 3：仅系统管理员可合规查看实名并写入审计日志
+  // 权限隔离验证 2.5：普通管理员同样无权查看匿名实名、无权导出实名 CSV/全量备份，且无法篡改或重置唯一超管
+  const regAdminDetail = await api('GET', `/api/meetings/${trId}`, { cookie: regularAdmin.cookie });
+  assert.equal(regAdminDetail.status, 200);
+  assert.equal(regAdminDetail.json.meeting.canManageFeedback, true);
+  assert.equal(regAdminDetail.json.meeting.canRevealAnonymousFeedback, false);
+  assert.equal((await api('POST', `/api/meetings/${trId}/feedback/reveal`, { cookie: regularAdmin.cookie, body: {} })).status, 403);
+  const regAdminCsv = await api('GET', `/api/meetings/${trId}/feedback/export.csv?lang=zh&reveal=1`, { cookie: regularAdmin.cookie });
+  assert.equal(regAdminCsv.status, 200);
+  assert.ok(regAdminCsv.text.includes('匿名参会人'));
+  assert.ok(!regAdminCsv.text.includes('学员小钱'));
+  assert.equal((await api('GET', '/api/export', { cookie: regularAdmin.cookie })).status, 403);
+  assert.equal((await api('PATCH', '/api/users/u_admin', { cookie: regularAdmin.cookie, body: { active: false } })).status, 403);
+  assert.equal((await api('PATCH', '/api/auth/password', { cookie: regularAdmin.cookie, body: { userId: 'u_admin' } })).status, 403);
+  assert.equal((await api('DELETE', '/api/users/u_admin', { cookie: regularAdmin.cookie })).status, 403);
+
+  // 权限隔离验证 3：仅唯一超级管理员可合规查看实名并写入审计日志
   const revealRes = await api('POST', `/api/meetings/${trId}/feedback/reveal`, { cookie: admin.cookie, body: {} });
   assert.equal(revealRes.status, 200, revealRes.text);
   assert.equal(revealRes.json.identities.length, 1);
@@ -740,9 +757,10 @@ test('培训反馈核心闭环：三角色权限隔离、匿名与管理员合�
   const bootAdmin = await api('GET', '/api/bootstrap', { cookie: admin.cookie });
   assert.ok((bootAdmin.json.auditLogs || []).some((a) => a.action === 'feedback.admin_reveal'));
 
-  // 清理测试创建的会议
+  // 清理测试创建的会议与普通管理员
   await api('DELETE', `/api/meetings/${regId}`, { cookie: admin.cookie });
   await api('DELETE', `/api/meetings/${trId}`, { cookie: admin.cookie });
+  await api('DELETE', `/api/users/${regularAdminRes.json.user.id}`, { cookie: admin.cookie });
 });
 
 test('培训反馈企微双向自动推送闭环：会后自动推参会人、全员交齐立刻汇总、超时自动汇总与催填重推', async () => {
@@ -919,7 +937,7 @@ test('培训反馈企微双向自动推送闭环：会后自动推参会人、�
     // u1 提交反馈 -> 目标人员(仅 u1)已全部交齐，立刻自动推送汇总卡给培训负责人 wx_hr
     const submit1 = await mApi('POST', `/api/feedback/${tr1Id}`, {
       cookie: u1Cookie,
-      body: { overall: 5, contentScore: 5, instructorScore: 4, organizationScore: 5, takeaways: '效率翻倍', suggestions: '多讲实操案例' }
+      body: { overall: 5, takeaways: '效率翻倍', suggestions: '多讲实操案例' }
     });
     assert.equal(submit1.status, 200, submit1.text);
     assert.equal(submit1.json.summaryAutoSent, true);
@@ -930,13 +948,14 @@ test('培训反馈企微双向自动推送闭环：会后自动推参会人、�
     assert.ok(sum1, 'expected immediate summary push when all targets submitted');
     assert.equal(sum1.touser, 'wx_hr');
     assert.ok(sum1.textcard.description.includes('已全部收齐'));
+    assert.ok(sum1.textcard.description.includes('满意度 5★'));
     assert.ok(sum1.textcard.description.includes('多讲实操案例'));
     assert.ok(!sum1.textcard.description.includes('张三'), 'anonymous summary must not leak name');
 
     // 汇总推送后，u1 再尝试修改必须被锁
     const lockedEdit = await mApi('POST', `/api/feedback/${tr1Id}`, {
       cookie: u1Cookie,
-      body: { overall: 3, contentScore: 3, instructorScore: 3, organizationScore: 3 }
+      body: { overall: 3 }
     });
     assert.equal(lockedEdit.status, 400);
     assert.equal(lockedEdit.json.code, 'summary_sent');
@@ -983,7 +1002,7 @@ test('培训反馈企微双向自动推送闭环：会后自动推参会人、�
     // 超时发完汇总后，未交的 u1 仍可补填（不锁死）
     const lateSubmit = await mApi('POST', `/api/feedback/${tr2Id}`, {
       cookie: u1Cookie,
-      body: { overall: 4, contentScore: 4, instructorScore: 5, organizationScore: 4, suggestions: '补交反馈' }
+      body: { overall: 4, suggestions: '补交反馈' }
     });
     assert.equal(lateSubmit.status, 200, lateSubmit.text);
 

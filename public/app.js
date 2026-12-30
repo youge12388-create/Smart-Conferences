@@ -359,11 +359,13 @@
       $('app').classList.remove('hidden');
 
       const isAdmin = state.user && state.user.role === 'admin';
+      const isSuperAdmin = Boolean(state.user && state.user.isSuperAdmin);
       if ($('navAdminGroup')) $('navAdminGroup').classList.toggle('hidden', !isAdmin);
       $('navMembers').classList.toggle('hidden', !isAdmin);
       $('mnavMembers').classList.toggle('hidden', !isAdmin);
       $('navAudit').classList.toggle('hidden', !isAdmin);
       $('adminFootLinks').classList.toggle('hidden', !isAdmin);
+      if ($('backupBtn')) $('backupBtn').classList.toggle('hidden', !isSuperAdmin);
       $('importWecomMemberBtn').classList.toggle('hidden', !state.wecomEnabled);
       $('pickExpectedWecomBtn').classList.toggle('hidden', !state.wecomEnabled);
       if ($('pickTrainingOwnerWecomBtn')) $('pickTrainingOwnerWecomBtn').classList.toggle('hidden', !state.wecomEnabled);
@@ -1140,7 +1142,9 @@
           for (const r of (ti.meeting.feedbackResponses || [])) allResps.push(r);
         }
         const n = allResps.length;
-        const avg = (key) => (n > 0 ? (allResps.reduce((s, r) => s + (Number(r[key]) || 0), 0) / n).toFixed(1) + '★' : '–');
+        const avgOverall = n > 0
+          ? (allResps.reduce((s, r) => s + (Number(r.overall) || 0), 0) / n).toFixed(1) + '★'
+          : '–';
         trainingStrip.classList.remove('hidden');
         trainingStrip.innerHTML = `
           <div class="training-strip-head">
@@ -1148,10 +1152,7 @@
             <span class="muted" style="font-size:12.5px">${esc(t('statsTrainingCount'))} <strong class="tabular">${trainingItems.length}</strong> · ${esc(t('statsTrainingResponses'))} <strong class="tabular">${n}</strong></span>
           </div>
           <div class="training-strip-metrics">
-            <div class="training-strip-item primary"><span>${esc(t('statsTrainingAvg'))}</span><strong class="tabular">${esc(avg('overall'))}</strong></div>
-            <div class="training-strip-item"><span>${esc(t('fbStatContent'))}</span><strong class="tabular">${esc(avg('contentScore'))}</strong></div>
-            <div class="training-strip-item"><span>${esc(t('fbStatInstructor'))}</span><strong class="tabular">${esc(avg('instructorScore'))}</strong></div>
-            <div class="training-strip-item"><span>${esc(t('fbStatOrganization'))}</span><strong class="tabular">${esc(avg('organizationScore'))}</strong></div>
+            <div class="training-strip-item primary"><span>${esc(t('statsTrainingAvg'))}</span><strong class="tabular">${esc(avgOverall)}</strong></div>
           </div>
         `;
       }
@@ -1391,12 +1392,17 @@
     }
     emptyEl.classList.add('hidden');
 
+    const actorIsSuper = Boolean(state.user && state.user.isSuperAdmin);
     tbody.innerHTML = shown.map((u) => {
       const statusBadge = u.active
         ? `<span class="pill pill-ok">${esc(t('mActive'))}</span>`
         : (u.departed
           ? `<span class="pill pill-absent" title="${esc(u.departedAt ? formatDateTime(u.departedAt) : '')}">${esc(t('mDeparted'))}</span>`
           : `<span class="pill pill-closed">${esc(t('mDisabled'))}</span>`);
+      const roleBadge = u.isSuperAdmin
+        ? `<span class="pill pill-training">${icon('shield')}<span>${esc(t('roleSuperAdmin'))}</span></span>`
+        : `<span class="pill ${u.role === 'admin' ? 'pill-violet' : 'pill-muted'}">${esc(u.role === 'admin' ? t('roleAdmin') : t('roleMember'))}</span>`;
+      const canManageRow = !u.isSuperAdmin || actorIsSuper;
       return `
         <tr class="${u.active ? '' : 'row-dimmed'}">
           <td>
@@ -1406,14 +1412,14 @@
             </span>
           </td>
           <td>${esc(u.department || '-')}</td>
-          <td><span class="pill ${u.role === 'admin' ? 'pill-violet' : 'pill-muted'}">${esc(u.role === 'admin' ? t('roleAdmin') : t('roleMember'))}</span></td>
+          <td>${roleBadge}</td>
           <td>${u.wecomUserId ? `<span class="pill pill-soft-mono mono">${esc(u.wecomUserId)}</span>` : `<span class="muted">${esc(t('unbound'))}</span>`}</td>
           <td>${statusBadge}</td>
           <td style="text-align:right;white-space:nowrap">
-            ${!u.active ? `<button type="button" class="btn btn-soft btn-sm" data-restore-member="${esc(u.id)}">${esc(t('restoreMember'))}</button>` : ''}
-            <button type="button" class="btn btn-ghost btn-sm" data-edit-member="${esc(u.id)}">${esc(t('edit'))}</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-reset-pwd="${esc(u.id)}">${esc(t('resetPwd'))}</button>
-            ${u.id !== state.me ? `<button type="button" class="btn btn-danger btn-sm" data-del-member="${esc(u.id)}">${esc(t('delete'))}</button>` : ''}
+            ${canManageRow && !u.active ? `<button type="button" class="btn btn-soft btn-sm" data-restore-member="${esc(u.id)}">${esc(t('restoreMember'))}</button>` : ''}
+            ${canManageRow ? `<button type="button" class="btn btn-ghost btn-sm" data-edit-member="${esc(u.id)}">${esc(t('edit'))}</button>` : ''}
+            ${canManageRow ? `<button type="button" class="btn btn-ghost btn-sm" data-reset-pwd="${esc(u.id)}">${esc(t('resetPwd'))}</button>` : ''}
+            ${!u.isSuperAdmin && u.id !== state.me ? `<button type="button" class="btn btn-danger btn-sm" data-del-member="${esc(u.id)}">${esc(t('delete'))}</button>` : ''}
           </td>
         </tr>
       `;
@@ -1914,11 +1920,9 @@
             <h4>${esc(t('fbMyStatusTitle'))}</h4>
             <span class="pill pill-ok">${esc(t('feedbackSubmittedBadge'))}</span>
           </div>
-          <div class="fb-self-scores">
-            <div class="fb-score-pill primary"><span>${esc(t('fbOverall'))}</span><strong>${myFb.overall}★</strong></div>
-            <div class="fb-score-pill"><span>${esc(t('fbContentScore'))}</span><strong>${myFb.contentScore}★</strong></div>
-            <div class="fb-score-pill"><span>${esc(t('fbInstructorScore'))}</span><strong>${myFb.instructorScore}★</strong></div>
-            <div class="fb-score-pill"><span>${esc(t('fbOrganizationScore'))}</span><strong>${myFb.organizationScore}★</strong></div>
+          <div class="fb-self-score">
+            <span class="muted">${esc(t('fbOverall'))}</span>
+            <strong class="fb-star-val tabular">${myFb.overall}★ · ${esc(t('fbScore_' + myFb.overall))}</strong>
           </div>
           ${myFb.takeaways ? `<div class="fb-text-item"><strong>${esc(t('fbTakeawaysShort'))}</strong><p>${esc(myFb.takeaways)}</p></div>` : ''}
           ${myFb.suggestions ? `<div class="fb-text-item"><strong>${esc(t('fbSuggestionsShort'))}</strong><p>${esc(myFb.suggestions)}</p></div>` : ''}
@@ -2027,11 +2031,6 @@
                 <span class="muted mono" style="font-size:12px">${esc(formatDateTime(r.updatedAt || r.submittedAt))}</span>
               </div>
             </div>
-            <div class="fb-resp-dims">
-              <span>${esc(t('fbStatContent'))} <strong class="tabular">${r.contentScore}★</strong></span>
-              <span>${esc(t('fbStatInstructor'))} <strong class="tabular">${r.instructorScore}★</strong></span>
-              <span>${esc(t('fbStatOrganization'))} <strong class="tabular">${r.organizationScore}★</strong></span>
-            </div>
             ${r.takeaways ? `<div class="fb-text-item"><strong>${esc(t('fbTakeawaysShort'))}</strong><p>${esc(r.takeaways)}</p></div>` : ''}
             ${r.suggestions ? `<div class="fb-text-item"><strong>${esc(t('fbSuggestionsShort'))}</strong><p>${esc(r.suggestions)}</p></div>` : ''}
           </div>
@@ -2051,9 +2050,6 @@
           <div class="progress-track"><div class="progress-fill" style="width:${fs.responseRate || 0}%"></div></div>
         </div>
         ${dimBar(t('fbStatOverall'), fs.avgOverall)}
-        ${dimBar(t('fbStatContent'), fs.avgContent)}
-        ${dimBar(t('fbStatInstructor'), fs.avgInstructor)}
-        ${dimBar(t('fbStatOrganization'), fs.avgOrganization)}
       </div>
       ${pendingBox}
       <div class="minutes-section-head" style="margin-bottom:10px">

@@ -36,11 +36,27 @@ const DEFAULT_PASSWORD = 'ms@123456';
 let CONFIG = {
   wecom: { corpId: '', agentId: '', secret: '', publicBase: '' },
   alerts: { wecomRobotWebhook: '' },
-  auth: { defaultPassword: DEFAULT_PASSWORD }
+  auth: { defaultPassword: DEFAULT_PASSWORD, superAdminUserId: '', superAdminWecomUserId: '' }
 };
 
 function defaultPassword() {
   return (CONFIG.auth && CONFIG.auth.defaultPassword) || DEFAULT_PASSWORD;
+}
+
+function superAdminConfig() {
+  return meetings.normalizeSuperAdminConfig(CONFIG.auth);
+}
+
+function isSuperAdminUser(u) {
+  return meetings.isSuperAdmin(u, superAdminConfig());
+}
+
+function sanitizeUserOut(u) {
+  return meetings.sanitizeUser(u, superAdminConfig());
+}
+
+function sanitizeMeetingOut(m, u) {
+  return meetings.sanitizeMeeting(m, u, store.users, { superAdminConfig: superAdminConfig() });
 }
 
 function loadConfig() {
@@ -248,6 +264,7 @@ function requireUser(req, role) {
   const token = parseCookies(req)[auth.COOKIE_NAME];
   const u = auth.sessionUser(token, store.users);
   if (!u) return { error: 'login required', status: 401, token: null };
+  if (role === 'superadmin' && !isSuperAdminUser(u)) return { error: 'permission denied', status: 403, token };
   if (role === 'admin' && u.role !== 'admin') return { error: 'permission denied', status: 403, token };
   return { user: u, token };
 }
@@ -822,9 +839,9 @@ async function handleApi(req, res, url) {
       version: store.version,
       authenticated: true,
       me: me.id,
-      user: meetings.sanitizeUser(me),
-      users: store.users.map(meetings.sanitizeUser),
-      meetings: store.meetings.map((m) => meetings.sanitizeMeeting(m, me, store.users)),
+      user: sanitizeUserOut(me),
+      users: store.users.map(sanitizeUserOut),
+      meetings: store.meetings.map((m) => sanitizeMeetingOut(m, me)),
       meta: store.meta,
       auditLogs: me.role === 'admin' ? store.auditLogs : [],
       wecom: { enabled: wecom.isConfigured() }
@@ -866,7 +883,7 @@ async function handleApi(req, res, url) {
       const token = auth.createSession(u.id);
       recordAudit(u, 'auth.login.password');
       scheduleSave();
-      return send(res, 200, { user: meetings.sanitizeUser(u) }, { 'Set-Cookie': sessionCookie(token) });
+      return send(res, 200, { user: sanitizeUserOut(u) }, { 'Set-Cookie': sessionCookie(token) });
     }
 
     if (parts[2] === 'logout' && method === 'POST') {
@@ -888,6 +905,9 @@ async function handleApi(req, res, url) {
       if (body.userId && me.role === 'admin') {
         const target = store.users.find((u) => u.id === body.userId);
         if (!target) return send(res, 404, { error: 'not found' });
+        if (isSuperAdminUser(target) && !isSuperAdminUser(me)) {
+          return send(res, 403, { error: 'permission denied' });
+        }
         target.passwordHash = auth.hashPassword(defaultPassword());
         recordAudit(me, 'user.password.reset', target.id, target.name);
         scheduleSave();
@@ -1155,6 +1175,10 @@ async function handleApi(req, res, url) {
       const name = String(body.name || '').trim();
       if (!name) return send(res, 400, { error: 'name required' });
       const wecomUserId = users.normalizeWecomUserId(body.wecomUserId);
+      const superCfg = superAdminConfig();
+      if (!isSuperAdminUser(authRes.user) && superCfg.wecomUserId && wecomUserId.toLowerCase() === superCfg.wecomUserId) {
+        return send(res, 403, { error: 'permission denied' });
+      }
       if (users.isWecomUserIdTaken(store.users, wecomUserId)) {
         return send(res, 400, { error: 'wecom user id already bound' });
       }
@@ -1175,7 +1199,7 @@ async function handleApi(req, res, url) {
       recordAudit(authRes.user, 'user.create', user.id, user.name);
       scheduleSave();
       broadcast('changed', {});
-      return send(res, 200, { user: meetings.sanitizeUser(user) });
+      return send(res, 200, { user: sanitizeUserOut(user) });
     }
 
     if (method === 'PATCH' && parts.length === 3) {
@@ -1184,7 +1208,10 @@ async function handleApi(req, res, url) {
       const authRes = requireUser(req);
       if (authRes.error) return send(res, authRes.status, { error: authRes.error });
       const isAdmin = authRes.user.role === 'admin';
+      const actorIsSuper = isSuperAdminUser(authRes.user);
+      const targetIsSuper = isSuperAdminUser(u);
       if (!isAdmin && authRes.user.id !== u.id) return send(res, 403, { error: 'permission denied' });
+      if (targetIsSuper && !actorIsSuper) return send(res, 403, { error: 'permission denied' });
       const body = await readJsonBody(req);
       if (!isAdmin) {
         if (typeof body.nameEn === 'string') u.nameEn = body.nameEn.trim().slice(0, 60);
@@ -1195,6 +1222,10 @@ async function handleApi(req, res, url) {
         if (typeof body.department === 'string') u.department = body.department.trim().slice(0, 80);
         if (typeof body.wecomUserId === 'string') {
           const wecomUserId = users.normalizeWecomUserId(body.wecomUserId);
+          const superCfg = superAdminConfig();
+          if (!actorIsSuper && superCfg.wecomUserId && wecomUserId.toLowerCase() === superCfg.wecomUserId) {
+            return send(res, 403, { error: 'permission denied' });
+          }
           if (users.isWecomUserIdTaken(store.users, wecomUserId, u.id)) {
             return send(res, 400, { error: 'wecom user id already bound' });
           }
@@ -1215,7 +1246,7 @@ async function handleApi(req, res, url) {
       recordAudit(authRes.user, 'user.update', u.id, u.name);
       scheduleSave();
       broadcast('changed', {});
-      return send(res, 200, { user: meetings.sanitizeUser(u) });
+      return send(res, 200, { user: sanitizeUserOut(u) });
     }
 
     if (method === 'DELETE' && parts.length === 3) {
@@ -1224,6 +1255,9 @@ async function handleApi(req, res, url) {
       const idx = store.users.findIndex((x) => x.id === parts[2]);
       if (idx < 0) return send(res, 404, { error: 'not found' });
       const removed = store.users[idx];
+      if (isSuperAdminUser(removed)) {
+        return send(res, 403, { error: 'cannot remove super admin' });
+      }
       if (removed.role === 'admin' && store.users.filter((x) => x.role === 'admin' && x.active).length <= 1) {
         return send(res, 400, { error: 'cannot remove last admin' });
       }
@@ -1299,7 +1333,7 @@ async function handleApi(req, res, url) {
         authenticated: true,
         theme: currentThemeId(),
         wecom: { enabled: wecom.isConfigured() },
-        user: meetings.sanitizeUser(me),
+        user: sanitizeUserOut(me),
         meeting: baseInfo,
         canManage: meetings.canManageMeeting(me, m),
         alreadyCheckedIn,
@@ -1432,7 +1466,7 @@ async function handleApi(req, res, url) {
         authenticated: true,
         theme: currentThemeId(),
         wecom: { enabled: wecom.isConfigured() },
-        user: meetings.sanitizeUser(me),
+        user: sanitizeUserOut(me),
         meeting: baseInfo,
         canManageFeedback: meetings.canManageFeedback(me, m),
         myFeedback: mine ? { ...mine, ...editState } : null,
@@ -1583,7 +1617,7 @@ async function handleApi(req, res, url) {
 
       scheduleSave();
       broadcast('changed', {});
-      const payload = { meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) };
+      const payload = { meeting: sanitizeMeetingOut(m, authRes.user) };
       if (notifyResult) payload.notifyResult = notifyResult;
       return send(res, 200, payload);
     }
@@ -1598,7 +1632,7 @@ async function handleApi(req, res, url) {
         if (authRes.error) return send(res, authRes.status, { error: authRes.error });
         return send(res, 200, {
           theme: currentThemeId(),
-          meeting: meetings.sanitizeMeeting(m, authRes.user, store.users)
+          meeting: sanitizeMeetingOut(m, authRes.user)
         });
       }
 
@@ -1628,7 +1662,7 @@ async function handleApi(req, res, url) {
         recordAudit(authRes.user, 'meeting.update', m.id, m.title);
         scheduleSave();
         broadcast('changed', {});
-        return send(res, 200, { meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) });
+        return send(res, 200, { meeting: sanitizeMeetingOut(m, authRes.user) });
       }
 
       // DELETE /api/meetings/:id
@@ -1662,7 +1696,7 @@ async function handleApi(req, res, url) {
         recordAudit(authRes.user, 'meeting.status', m.id, `${m.title} -> ${m.checkinStatus}`);
         scheduleSave();
         broadcast('changed', {});
-        return send(res, 200, { meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) });
+        return send(res, 200, { meeting: sanitizeMeetingOut(m, authRes.user) });
       }
 
       // GET /api/meetings/:id/qr （签发签到码与矢量 SVG）
@@ -1780,7 +1814,7 @@ async function handleApi(req, res, url) {
         const stats = meetings.computeMeetingStats(m, store.users);
         broadcast('checkin', { meetingId: m.id, record, stats });
         broadcast('changed', {});
-        return send(res, 200, { record, meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) });
+        return send(res, 200, { record, meeting: sanitizeMeetingOut(m, authRes.user) });
       }
 
       // DELETE /api/meetings/:id/checkins/:recordId
@@ -1795,7 +1829,7 @@ async function handleApi(req, res, url) {
         recordAudit(authRes.user, 'checkin.delete', m.id, `${m.title}: ${removed.name}`);
         scheduleSave();
         broadcast('changed', {});
-        return send(res, 200, { ok: true, meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) });
+        return send(res, 200, { ok: true, meeting: sanitizeMeetingOut(m, authRes.user) });
       }
 
       // GET /api/meetings/:id/export.csv
@@ -1827,7 +1861,7 @@ async function handleApi(req, res, url) {
         recordAudit(authRes.user, 'minutes.update', m.id, m.title);
         scheduleSave();
         broadcast('changed', {});
-        return send(res, 200, { minutes: m.minutes, meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) });
+        return send(res, 200, { minutes: m.minutes, meeting: sanitizeMeetingOut(m, authRes.user) });
       }
 
       // POST /api/meetings/:id/minutes/files （上传纪要附件，原始二进制流 + X-File-Name 头）
@@ -1853,7 +1887,7 @@ async function handleApi(req, res, url) {
         recordAudit(authRes.user, 'minutes.file.upload', m.id, saved.attachment.originalName);
         scheduleSave();
         broadcast('changed', {});
-        return send(res, 200, { attachment: saved.attachment, meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) });
+        return send(res, 200, { attachment: saved.attachment, meeting: sanitizeMeetingOut(m, authRes.user) });
       }
 
       // GET /api/meetings/:id/minutes/files/:fileId （下载或安全预览纪要附件）
@@ -1893,12 +1927,12 @@ async function handleApi(req, res, url) {
         recordAudit(authRes.user, 'minutes.file.delete', m.id, removed.originalName);
         scheduleSave();
         broadcast('changed', {});
-        return send(res, 200, { ok: true, meeting: meetings.sanitizeMeeting(m, authRes.user, store.users) });
+        return send(res, 200, { ok: true, meeting: sanitizeMeetingOut(m, authRes.user) });
       }
 
-      // POST /api/meetings/:id/feedback/reveal （仅管理员：匿名培训反馈合规追溯实名，写入审计日志）
+      // POST /api/meetings/:id/feedback/reveal （仅唯一超管：匿名培训反馈合规追溯实名，写入审计日志）
       if (method === 'POST' && parts.length === 5 && parts[3] === 'feedback' && parts[4] === 'reveal') {
-        const authRes = requireUser(req, 'admin');
+        const authRes = requireUser(req, 'superadmin');
         if (authRes.error) return send(res, authRes.status, { error: authRes.error });
         if (!meetings.isTrainingMeeting(m)) return send(res, 400, { error: 'not a training meeting' });
         m.feedback = meetings.normalizeFeedback(m.feedback);
@@ -1922,7 +1956,7 @@ async function handleApi(req, res, url) {
         if (!meetings.isTrainingMeeting(m)) return send(res, 400, { error: 'not a training meeting' });
         if (!meetings.canManageFeedback(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
         const lang = url.searchParams.get('lang') === 'en' ? 'en' : 'zh';
-        const wantReveal = url.searchParams.get('reveal') === '1' && authRes.user.role === 'admin';
+        const wantReveal = url.searchParams.get('reveal') === '1' && isSuperAdminUser(authRes.user);
         if (wantReveal && m.feedbackAnonymous) {
           recordAudit(authRes.user, 'feedback.admin_reveal', m.id, `${m.title} (CSV导出实名)`);
           scheduleSave();
@@ -2042,9 +2076,9 @@ async function handleApi(req, res, url) {
     }
   }
 
-  // 8. 数据备份导出与恢复（仅管理员）
+  // 8. 数据备份导出与恢复（仅唯一超管，防止普通管理员通过全量 JSON 绕过匿名培训反馈保护）
   if (parts[1] === 'export' && method === 'GET' && parts.length === 2) {
-    const authRes = requireUser(req, 'admin');
+    const authRes = requireUser(req, 'superadmin');
     if (authRes.error) return send(res, authRes.status, { error: authRes.error });
     recordAudit(authRes.user, 'backup.export');
     scheduleSave();
@@ -2052,7 +2086,7 @@ async function handleApi(req, res, url) {
   }
 
   if (parts[1] === 'import' && method === 'POST' && parts.length === 2) {
-    const authRes = requireUser(req, 'admin');
+    const authRes = requireUser(req, 'superadmin');
     if (authRes.error) return send(res, authRes.status, { error: authRes.error });
     const body = await readJsonBody(req, 10 * 1024 * 1024);
     if (!Array.isArray(body.users) || !Array.isArray(body.meetings)) {
