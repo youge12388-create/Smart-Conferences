@@ -1,7 +1,7 @@
 /* ============================================================
-   MeetingSign 手机企微电子通行证扫码页脚本 (/checkin?id=<id>&t=<token>)
+   MeetingSign 手机企微电子通行证签到页脚本 (/checkin?id=<id>[&t=<token>][&mode=code])
+   - 支持扫码直签（带 token）与企微模板卡片直达 4 位数字验证码签到（mode=code）
    - 企微内未登录自动 OAuth 授权回跳
-   - 电子通行证票头 + 头像身份卡 + 矢量脉冲签到凭证
    ============================================================ */
 (function () {
   'use strict';
@@ -11,6 +11,7 @@
   const meetingId = params.get('id') || '';
   const token = params.get('t') || '';
   const manualLogin = params.get('manual') === '1';
+  const initialMode = (params.get('mode') === 'code' || !token) ? 'code' : 'qr';
 
   const ICONS = {
     calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
@@ -34,7 +35,10 @@
 
   const state = {
     info: null,
-    submitting: false
+    mode: initialMode,
+    submitting: false,
+    clockOffset: 0,
+    tickTimer: null
   };
 
   function $(id) { return document.getElementById(id); }
@@ -64,6 +68,7 @@
       const err = new Error(data.error || `HTTP ${res.status}`);
       err.status = res.status;
       err.code = data.code || '';
+      err.data = data;
       throw err;
     }
     return data;
@@ -76,7 +81,22 @@
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
   }
 
+  function formatCountdown(sec) {
+    const s = Math.max(0, Math.ceil(Number(sec) || 0));
+    const mm = String(Math.floor(s / 60)).padStart(2, '0');
+    const ss = String(s % 60).padStart(2, '0');
+    return `${mm}:${ss}`;
+  }
+
+  function stopCountdown() {
+    if (state.tickTimer) {
+      clearInterval(state.tickTimer);
+      state.tickTimer = null;
+    }
+  }
+
   function hideAllSections() {
+    stopCountdown();
     $('checkinLoading').classList.add('hidden');
     $('checkinLoginBox').classList.add('hidden');
     $('checkinActionBox').classList.add('hidden');
@@ -92,8 +112,11 @@
     $('checkinHeader').classList.remove('hidden');
     $('checkinDivider').classList.remove('hidden');
     const pill = $('ciStatusPill');
-    pill.className = 'pill ' + (meeting.checkinStatus === 'open' ? 'pill-open' : (meeting.checkinStatus === 'pending' ? 'pill-pending' : 'pill-closed'));
-    pill.textContent = t('st_' + meeting.checkinStatus);
+    const isExpired = meeting.checkinStatus === 'open' && meeting.checkinWindow && meeting.checkinWindow.expired;
+    pill.className = 'pill ' + (isExpired
+      ? 'pill-pending'
+      : (meeting.checkinStatus === 'open' ? 'pill-open' : (meeting.checkinStatus === 'pending' ? 'pill-pending' : 'pill-closed')));
+    pill.textContent = isExpired ? t('qrExpiredTag') : t('st_' + meeting.checkinStatus);
     $('ciTitle').textContent = meeting.title;
     const lines = [
       `<span class="meta-item">${icon('calendar')}<span>${esc(meeting.date)} ${esc(meeting.startTime)}–${esc(meeting.endTime)}</span></span>`
@@ -103,7 +126,7 @@
     $('ciMeta').innerHTML = lines.join('');
   }
 
-  function showResult({ iconName, iconClass, title, desc, record, meeting }) {
+  function showResult({ iconName, iconClass, title, desc, record, meeting, allowRefresh = false, allowSwitchCode = false }) {
     hideAllSections();
     $('checkinResultBox').classList.remove('hidden');
     const iconEl = $('ciResultIcon');
@@ -114,11 +137,15 @@
 
     const receipt = $('ciReceipt');
     if (record) {
+      state.info.alreadyCheckedIn = true;
+      state.info.myRecord = record;
       receipt.classList.remove('hidden');
       const statusBadge = record.status === 'late' ? 'pill-late' : (record.status === 'manual' ? 'pill-manual' : 'pill-ok');
+      const methodKey = 'method_' + (record.method || 'qr');
       receipt.innerHTML = `
         <div class="checkin-receipt-row"><span class="muted">${esc(t('checkinAs'))}</span><strong>${esc(record.name)}</strong></div>
         <div class="checkin-receipt-row"><span class="muted">${esc(t('checkinStatusLabel'))}</span><span class="pill ${statusBadge}">${esc(t('rec_' + record.status))}</span></div>
+        <div class="checkin-receipt-row"><span class="muted">${esc(t('checkinMethodLabel'))}</span><span>${esc(t(methodKey))}</span></div>
         <div class="checkin-receipt-row"><span class="muted">${esc(t('checkinTimeLabel'))}</span><span class="mono">${esc(formatDateTime(record.checkedAt))}</span></div>
       `;
     } else {
@@ -126,15 +153,63 @@
     }
 
     const actions = [];
-    if (meeting && meeting.meetingType === 'training' && meeting.feedbackPromptReady) {
+    if (allowSwitchCode) {
+      actions.push(`<button type="button" id="ciSwitchCodeBtn" class="btn btn-primary btn-block">${esc(t('checkinSwitchToCode'))}</button>`);
+    }
+    if (allowRefresh) {
+      actions.push(`<button type="button" id="ciRefreshBtn" class="btn ${actions.length ? 'btn-soft' : 'btn-primary'} btn-block">${esc(t('checkinRefreshStatus'))}</button>`);
+    }
+    if (meeting && meeting.meetingType === 'training' && meeting.feedbackPromptReady && record) {
       const fbDone = Boolean(state.info && state.info.myFeedbackSubmitted);
       actions.push(`<a class="btn btn-primary btn-block" href="/feedback?id=${encodeURIComponent(meeting.id)}">${esc(t(fbDone ? 'checkinViewFeedback' : 'checkinGoFeedback'))}</a>`);
     }
-    if (meeting && meeting.minutesUploaded) {
+    if (meeting && meeting.minutesUploaded && record) {
       actions.push(`<a class="btn ${actions.length ? 'btn-soft' : 'btn-primary'} btn-block" href="/?meeting=${encodeURIComponent(meeting.id)}&view=minutes">${esc(t('checkinGoMinutes'))}</a>`);
     }
     actions.push(`<a class="btn ${actions.length ? 'btn-ghost' : 'btn-primary'} btn-block" href="/${meeting ? '?meeting=' + encodeURIComponent(meeting.id) : ''}">${esc(t('checkinGoHome'))}</a>`);
     $('ciResultActions').innerHTML = actions.join('');
+
+    const switchBtn = $('ciSwitchCodeBtn');
+    if (switchBtn) {
+      switchBtn.addEventListener('click', () => {
+        state.mode = 'code';
+        loadInfo();
+      });
+    }
+    const refreshBtn = $('ciRefreshBtn');
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', () => loadInfo());
+    }
+  }
+
+  function updateCodeCountdown() {
+    const pill = $('ciCodeCountdown');
+    if (!pill || !state.info || !state.info.meeting || !state.info.meeting.checkinWindow) return;
+    const win = state.info.meeting.checkinWindow;
+    if (!win.expiresAt) {
+      pill.classList.add('hidden');
+      return;
+    }
+    const leftMs = Math.max(0, win.expiresAt - (Date.now() + state.clockOffset));
+    if (leftMs <= 0) {
+      stopCountdown();
+      loadInfo();
+      return;
+    }
+    pill.classList.remove('hidden');
+    pill.textContent = t('checkinCodeRemaining', { time: formatCountdown(leftMs / 1000) });
+  }
+
+  function showCodeError(msg) {
+    const errEl = $('ciCodeErr');
+    errEl.textContent = msg;
+    errEl.classList.remove('hidden');
+    const inp = $('ciCodeInput');
+    inp.classList.remove('shake');
+    void inp.offsetWidth;
+    inp.classList.add('shake');
+    inp.focus();
+    inp.select();
   }
 
   async function triggerWecomAuth() {
@@ -151,6 +226,7 @@
     if (!info.authenticated) {
       const inWecom = /wxwork/i.test(navigator.userAgent || '');
       if (inWecom && info.wecom && info.wecom.enabled && !manualLogin) {
+        hideAllSections();
         $('checkinLoading').classList.remove('hidden');
         $('checkinLoading').textContent = t('loginAutoRedirect');
         triggerWecomAuth().catch(() => {
@@ -178,14 +254,23 @@
     }
 
     if (info.blockedReason) {
-      const key = 'err_' + info.blockedReason;
+      const reason = info.blockedReason;
+      let desc = t('err_' + reason);
+      if (reason === 'code_locked') {
+        desc = t('err_code_locked', { sec: info.codeLockRetryAfterSeconds || 60 });
+      }
+      const isWarn = ['checkin_pending', 'expired_token', 'expired_code', 'code_locked'].includes(reason);
+      const allowRefresh = ['checkin_pending', 'expired_code', 'code_locked'].includes(reason);
+      const allowSwitchCode = state.mode === 'qr' && Boolean(info.canUseCodeFallback);
       showResult({
-        iconName: info.blockedReason === 'expired_token' ? 'alert' : 'xCircle',
-        iconClass: info.blockedReason === 'expired_token' ? 'warn' : 'err',
+        iconName: isWarn ? 'alert' : 'xCircle',
+        iconClass: isWarn ? 'warn' : 'err',
         title: t('opFailed'),
-        desc: t(key),
+        desc,
         record: null,
-        meeting: info.meeting
+        meeting: info.meeting,
+        allowRefresh,
+        allowSwitchCode
       });
       return;
     }
@@ -197,8 +282,21 @@
     av.textContent = (String(info.user.name || '?').trim()[0] || '?').toUpperCase();
     $('ciUserName').textContent = info.user.name + (info.user.nameEn ? ` (${info.user.nameEn})` : '');
     $('ciUserDept').textContent = info.user.department || '';
-    $('ciSubmitBtn').disabled = state.submitting;
-    $('ciSubmitBtn').textContent = t(state.submitting ? 'checkinSubmitting' : 'checkinBtn');
+
+    const isCodeMode = state.mode === 'code';
+    $('ciCodeSection').classList.toggle('hidden', !isCodeMode);
+    $('ciQrSection').classList.toggle('hidden', isCodeMode);
+    if (isCodeMode) {
+      $('ciCodeErr').classList.add('hidden');
+      $('ciCodeSubmitBtn').disabled = state.submitting;
+      $('ciCodeSubmitBtn').textContent = t(state.submitting ? 'checkinSubmitting' : 'checkinBtn');
+      updateCodeCountdown();
+      state.tickTimer = setInterval(updateCodeCountdown, 1000);
+      setTimeout(() => { try { $('ciCodeInput').focus(); } catch (e) { /* ignore */ } }, 60);
+    } else {
+      $('ciSubmitBtn').disabled = state.submitting;
+      $('ciSubmitBtn').textContent = t(state.submitting ? 'checkinSubmitting' : 'checkinBtn');
+    }
   }
 
   async function loadInfo() {
@@ -208,7 +306,13 @@
       return;
     }
     try {
-      state.info = await api('GET', `/api/checkin/${encodeURIComponent(meetingId)}/info?t=${encodeURIComponent(token)}`);
+      const qs = state.mode === 'code'
+        ? 'mode=code'
+        : `t=${encodeURIComponent(token)}`;
+      state.info = await api('GET', `/api/checkin/${encodeURIComponent(meetingId)}/info?${qs}`);
+      if (state.info && state.info.serverNow) {
+        state.clockOffset = state.info.serverNow - Date.now();
+      }
       if (window.MS_THEME && state.info && state.info.theme) {
         window.MS_THEME.apply(state.info.theme, { persist: true });
       }
@@ -243,10 +347,66 @@
         title: t('opFailed'),
         desc,
         record: null,
-        meeting: state.info && state.info.meeting
+        meeting: state.info && state.info.meeting,
+        allowSwitchCode: e.code === 'expired_token'
       });
     } finally {
       state.submitting = false;
+    }
+  });
+
+  $('ciCodeInput').addEventListener('input', () => {
+    const cleaned = $('ciCodeInput').value.replace(/\D/g, '').slice(0, 4);
+    if ($('ciCodeInput').value !== cleaned) $('ciCodeInput').value = cleaned;
+    $('ciCodeErr').classList.add('hidden');
+  });
+
+  $('ciCodeForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (state.submitting) return;
+    const code = $('ciCodeInput').value.replace(/\D/g, '').slice(0, 4);
+    if (code.length !== 4) {
+      showCodeError(t('err_missing_code'));
+      return;
+    }
+    state.submitting = true;
+    $('ciCodeErr').classList.add('hidden');
+    $('ciCodeSubmitBtn').disabled = true;
+    $('ciCodeSubmitBtn').textContent = t('checkinSubmitting');
+    try {
+      const res = await api('POST', `/api/checkin/${encodeURIComponent(meetingId)}`, { code, method: 'code' });
+      showResult({
+        iconName: 'check',
+        iconClass: 'ok',
+        title: res.alreadyCheckedIn ? t('checkinAlreadyTitle') : t('checkinSuccessTitle'),
+        desc: '',
+        record: res.record,
+        meeting: state.info && state.info.meeting
+      });
+    } catch (e) {
+      if (e.code === 'invalid_code') {
+        const left = e.data && typeof e.data.attemptsRemaining === 'number' ? e.data.attemptsRemaining : null;
+        showCodeError(left != null ? t('err_invalid_code_left', { n: left }) : t('err_invalid_code'));
+      } else if (e.code === 'code_locked') {
+        const sec = (e.data && e.data.retryAfterSeconds) || 60;
+        showCodeError(t('err_code_locked', { sec }));
+      } else {
+        const desc = e.code ? t('err_' + e.code) : e.message;
+        const allowRefresh = ['expired_code', 'checkin_pending'].includes(e.code);
+        showResult({
+          iconName: allowRefresh ? 'alert' : 'xCircle',
+          iconClass: allowRefresh ? 'warn' : 'err',
+          title: t('opFailed'),
+          desc,
+          record: null,
+          meeting: state.info && state.info.meeting,
+          allowRefresh
+        });
+      }
+    } finally {
+      state.submitting = false;
+      $('ciCodeSubmitBtn').disabled = false;
+      $('ciCodeSubmitBtn').textContent = t('checkinBtn');
     }
   });
 
@@ -271,7 +431,10 @@
 
   $('ciLogoutBtn').addEventListener('click', async () => {
     await api('POST', '/api/auth/logout').catch(() => {});
-    location.href = `${location.pathname}?id=${encodeURIComponent(meetingId)}&t=${encodeURIComponent(token)}&manual=1`;
+    const qs = state.mode === 'code'
+      ? `id=${encodeURIComponent(meetingId)}&mode=code&manual=1`
+      : `id=${encodeURIComponent(meetingId)}&t=${encodeURIComponent(token)}&manual=1`;
+    location.href = `${location.pathname}?${qs}`;
   });
 
   document.querySelectorAll('[data-setlang]').forEach((btn) => {

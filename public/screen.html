@@ -33,13 +33,23 @@
   <main id="screenContent" class="screen-main hidden">
     <section class="screen-qr-panel">
       <span id="screenStatusPill" class="pill pill-open"></span>
-      <p id="screenQrSub" class="screen-qr-subtitle" data-i18n="screenSubtitle">请打开「企业微信」扫一扫下方二维码完成会议签到</p>
+      <p id="screenQrSub" class="screen-qr-subtitle" data-i18n="screenSubtitle">打开「企业微信」扫码，或点企微卡片输入下方 4 位验证码签到</p>
       <div class="screen-qr-stage">
         <span class="scan-corner tl"></span>
         <span class="scan-corner tr"></span>
         <span class="scan-corner bl"></span>
         <span class="scan-corner br"></span>
         <div id="screenQrBox" class="screen-qr-box"></div>
+        <div id="screenStageOverlay" class="screen-stage-overlay hidden">
+          <p id="screenOverlayText"></p>
+          <button type="button" id="screenOverlayBtn" class="btn btn-primary"></button>
+        </div>
+      </div>
+      <div id="screenCodeCard" class="screen-code-card">
+        <span class="screen-code-label" data-i18n="screenCodeLabel">4 位签到验证码 · CODE</span>
+        <div id="screenCodeDigits" class="code-tiles screen-code-tiles">
+          <span class="code-tile">-</span><span class="code-tile">-</span><span class="code-tile">-</span><span class="code-tile">-</span>
+        </div>
       </div>
       <div id="screenCountdownWrap" class="screen-countdown-wrap">
         <div class="screen-countdown-bar"><div id="screenCountdownFill" class="screen-countdown-fill" style="width:100%"></div></div>
@@ -48,7 +58,7 @@
       <div class="screen-qr-actions">
         <button type="button" id="rotateQrBtn" class="btn btn-soft btn-sm">
           <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
-          <span data-i18n="screenRotateQr">刷新作废旧码</span>
+          <span id="rotateQrBtnText">刷新新码</span>
         </button>
         <button type="button" id="downloadQrBtn" class="btn btn-ghost btn-sm">
           <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
@@ -56,7 +66,7 @@
         </button>
         <button type="button" id="copyLinkBtn" class="btn btn-ghost btn-sm">
           <svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-          <span data-i18n="screenCopyLink">复制签到链接</span>
+          <span data-i18n="screenCopyLink">复制输码链接</span>
         </button>
       </div>
     </section>

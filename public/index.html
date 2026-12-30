@@ -492,23 +492,17 @@
         <label class="field">
           <span data-i18n="fInitialStatus">签到状态</span>
           <select id="mStatus" class="select">
-            <option value="open" data-i18n="st_open">签到中</option>
             <option value="pending" data-i18n="st_pending">未开启</option>
+            <option value="open" data-i18n="st_open">签到中</option>
             <option value="closed" data-i18n="st_closed">已截止</option>
           </select>
         </label>
       </div>
       <div class="form-row">
         <label class="field">
-          <span data-i18n="fQrMode">签到二维码模式</span>
-          <select id="mQrMode" class="select">
-            <option value="dynamic" data-i18n="qrModeDynamic">动态防代签码</option>
-            <option value="static" data-i18n="qrModeStatic">固定二维码</option>
-          </select>
-        </label>
-        <label class="field" id="mQrRefreshField">
-          <span data-i18n="fQrRefresh">动态码刷新周期（秒）</span>
-          <input id="mQrRefresh" type="number" class="input" min="30" max="300" step="10" value="60">
+          <span data-i18n="fCheckinValidMinutes">签到码有效时长（分钟）</span>
+          <input id="mValidMinutes" type="number" class="input" min="5" max="120" step="5" value="15">
+          <small class="field-hint" data-i18n="nextWindowHint"></small>
         </label>
         <label class="field">
           <span data-i18n="fLateGrace">迟到宽限时间（分钟）</span>
@@ -905,18 +899,9 @@
           <strong data-i18n="rulesSectionTitle">默认签到与同步规则</strong>
         </div>
         <div class="form-row">
-          <label class="field grow">
-            <span data-i18n="defaultQrMode">新建会议默认二维码模式</span>
-            <select id="setQrMode" class="select">
-              <option value="dynamic" data-i18n="qrModeDynamic">动态防代签码</option>
-              <option value="static" data-i18n="qrModeStatic">固定二维码</option>
-            </select>
-          </label>
-        </div>
-        <div class="form-row">
           <label class="field">
-            <span data-i18n="defaultQrRefresh">动态码默认刷新秒数</span>
-            <input id="setQrRefresh" type="number" class="input" min="30" max="300" step="10">
+            <span data-i18n="defaultCheckinValidMinutes">新建会议默认签到码有效时长（分钟）</span>
+            <input id="setCheckinValidMinutes" type="number" class="input" min="5" max="120" step="5">
           </label>
           <label class="field">
             <span data-i18n="defaultLateGrace">默认迟到宽限分钟数</span>
@@ -935,6 +920,48 @@
         <div class="grow"></div>
         <button type="button" class="btn btn-ghost" data-close="settingsModal" data-i18n="cancel">取消</button>
         <button type="submit" class="btn btn-primary" data-i18n="save">保存</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 会议签到码弹窗（建会后自动弹出，含限时二维码 + 4 位验证码 + 一键开启/续期） -->
+<div id="qrCodeModal" class="overlay hidden">
+  <div class="modal modal-md">
+    <div class="modal-head">
+      <div style="min-width:0">
+        <h3 id="qrModalTitle" data-i18n="qrModalTitle">会议签到码与验证码</h3>
+        <div id="qrModalSub" class="field-hint" style="margin-top:2px"></div>
+      </div>
+      <button type="button" class="icon-btn" data-close="qrCodeModal"><svg class="ico" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+    </div>
+    <div id="qrModalCreatedBanner" class="qr-created-banner hidden">
+      <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="M22 4L12 14.01l-3-3"/></svg>
+      <span data-i18n="qrModalCreatedNote">会议已创建，发起人已自动记为「准时已签到」</span>
+    </div>
+    <div id="qrModalBody"></div>
+    <div class="modal-foot" id="qrModalFoot"></div>
+  </div>
+</div>
+
+<!-- 网页端普通参会人「输码签到」弹窗 -->
+<div id="codeCheckinModal" class="overlay hidden">
+  <div class="modal modal-sm">
+    <div class="modal-head">
+      <h3 data-i18n="codeCheckinTitle">输入 4 位验证码签到</h3>
+      <button type="button" class="icon-btn" data-close="codeCheckinModal"><svg class="ico" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+    </div>
+    <p id="ccMeetingTitle" style="font-weight:700;font-size:15px;margin-bottom:4px"></p>
+    <p class="field-hint" style="margin-bottom:14px" data-i18n="codeCheckinHint">请输入会议室大屏或主持人公布的 4 位数字验证码</p>
+    <form id="codeCheckinForm">
+      <div class="code-input-wrap">
+        <input id="ccCodeInput" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="one-time-code" class="code-input" data-i18n-ph="codeInputPh" required>
+      </div>
+      <div id="ccError" class="login-error hidden" style="margin-top:10px"></div>
+      <div class="modal-foot" style="margin-top:16px">
+        <div class="grow"></div>
+        <button type="button" class="btn btn-ghost" data-close="codeCheckinModal" data-i18n="cancel">取消</button>
+        <button type="submit" id="ccSubmitBtn" class="btn btn-primary" data-i18n="codeCheckinSubmit">立即签到</button>
       </div>
     </form>
   </div>

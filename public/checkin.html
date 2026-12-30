@@ -51,7 +51,7 @@
           </form>
         </div>
 
-        <!-- 已登录待签到 -->
+        <!-- 已登录待签到（支持扫码确认与 4 位验证码签到） -->
         <div id="checkinActionBox" class="hidden">
           <div class="checkin-user-box">
             <div class="checkin-user-left">
@@ -64,7 +64,20 @@
             </div>
             <button type="button" id="ciLogoutBtn" class="btn-link" data-i18n="logout">退出</button>
           </div>
-          <button type="button" id="ciSubmitBtn" class="btn btn-primary btn-lg btn-block" data-i18n="checkinBtn">立即确认签到</button>
+          <div id="ciCodeSection" class="hidden">
+            <p class="field-hint" style="margin-bottom:10px;text-align:center" data-i18n="checkinCodePrompt">请输入现场大屏或主持人公布的 4 位数字验证码</p>
+            <div id="ciCodeCountdown" class="checkin-countdown-pill hidden"></div>
+            <form id="ciCodeForm">
+              <div class="code-input-wrap">
+                <input id="ciCodeInput" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="one-time-code" class="code-input" data-i18n-ph="codeInputPh" required>
+              </div>
+              <div id="ciCodeErr" class="login-error hidden" style="margin-top:10px;text-align:center"></div>
+              <button type="submit" id="ciCodeSubmitBtn" class="btn btn-primary btn-lg btn-block" style="margin-top:14px" data-i18n="checkinBtn">立即确认签到</button>
+            </form>
+          </div>
+          <div id="ciQrSection">
+            <button type="button" id="ciSubmitBtn" class="btn btn-primary btn-lg btn-block" data-i18n="checkinBtn">立即确认签到</button>
+          </div>
         </div>
 
         <!-- 签到成功 / 已签到 / 异常回执 -->

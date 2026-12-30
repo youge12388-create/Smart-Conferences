@@ -67,7 +67,7 @@
     user: null,
     users: [],
     meetings: [],
-    meta: { defaultQrMode: 'dynamic', defaultQrRefreshSeconds: 60, defaultLateGraceMinutes: 10 },
+    meta: { defaultCheckinValidMinutes: 15, defaultLateGraceMinutes: 10 },
     auditLogs: [],
     wecomEnabled: false,
     activeTab: 'meetings',
@@ -90,6 +90,15 @@
     detailRecordFilter: 'all',
     minutesEditing: false,
     revealedFeedbackByMeeting: new Map(),
+    qrModalMeetingId: '',
+    qrModalData: null,
+    qrModalClockOffset: 0,
+    qrModalTimer: null,
+    qrModalJustCreated: false,
+    qrModalBusy: false,
+    clockOffset: 0,
+    expiryTimer: null,
+    codeCheckinMeetingId: '',
     manualKind: 'member',
     orgTarget: 'expected',
     orgData: null,
@@ -219,9 +228,31 @@
     if (!res.ok) {
       const err = new Error(data.error || `HTTP ${res.status}`);
       err.status = res.status;
+      err.code = data.code || '';
+      err.data = data;
       throw err;
     }
     return data;
+  }
+
+  function formatCountdown(sec) {
+    const s = Math.max(0, Math.ceil(Number(sec) || 0));
+    const mm = String(Math.floor(s / 60)).padStart(2, '0');
+    const ss = String(s % 60).padStart(2, '0');
+    return `${mm}:${ss}`;
+  }
+
+  async function copyText(str) {
+    if (!str) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(str);
+      return;
+    }
+    const ta = document.createElement('textarea');
+    ta.value = str;
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } finally { ta.remove(); }
   }
 
   function todayStr() {
@@ -267,7 +298,18 @@
     return getLang() === 'en' && u.nameEn ? u.nameEn : u.name;
   }
 
+  function displayStatus(m) {
+    if (m.checkinStatus !== 'open') return m.checkinStatus;
+    return m.checkinWindow?.expiresAt > Date.now() + state.clockOffset ? 'open' : 'expired';
+  }
+
+  function canEnterCode(m) {
+    return displayStatus(m) === 'open' && (!m.myCheckin || m.myCheckin.status === 'leave') &&
+      (m.allowWalkIn || !m.expectedUserIds.length || m.expectedUserIds.includes(state.me));
+  }
+
   function statusPill(st) {
+    if (st === 'expired') return '<span class="pill pill-pending">' + esc(t('qrExpiredTag')) + '</span>';
     const cls = st === 'open' ? 'pill-open' : (st === 'pending' ? 'pill-pending' : 'pill-closed');
     return `<span class="pill ${cls}">${esc(t('st_' + st))}</span>`;
   }
@@ -309,6 +351,18 @@
     $(id).classList.add('hidden');
     if (id === 'detailModal') {
       state.revealedFeedbackByMeeting.clear();
+    }
+    if (id === 'qrCodeModal') {
+      if (state.qrModalTimer) {
+        clearInterval(state.qrModalTimer);
+        state.qrModalTimer = null;
+      }
+      state.qrModalMeetingId = '';
+      state.qrModalData = null;
+      state.qrModalJustCreated = false;
+    }
+    if (id === 'codeCheckinModal') {
+      state.codeCheckinMeetingId = '';
     }
     if (id === 'settingsModal' && window.MS_THEME && state.settingsOriginalTheme) {
       if (window.MS_THEME.get() !== state.settingsOriginalTheme) {
@@ -352,6 +406,7 @@
       state.me = data.me;
       state.user = data.user;
       state.users = data.users || [];
+      state.clockOffset = (data.serverNow || Date.now()) - Date.now();
       state.meetings = data.meetings || [];
       state.auditLogs = data.auditLogs || [];
 
@@ -430,6 +485,7 @@
           }
           state.user = data.user;
           state.users = data.users || [];
+          state.clockOffset = (data.serverNow || Date.now()) - Date.now();
           state.meetings = data.meetings || [];
           state.meta = data.meta || state.meta;
           syncThemeFromMeta(state.meta);
@@ -438,6 +494,9 @@
           renderAll();
           if (state.detailMeetingId && !$('detailModal').classList.contains('hidden')) {
             renderDetailModal();
+          }
+          if (state.qrModalMeetingId && !$('qrCodeModal').classList.contains('hidden')) {
+            fetchQrModalData(false);
           }
         } catch (e) { /* 静默重试 */ }
       } while (refreshQueued);
@@ -483,6 +542,25 @@
 
   function renderAll() {
     if (!state.authenticated) return;
+    clearTimeout(state.expiryTimer);
+    const now = Date.now() + state.clockOffset;
+    let next = Infinity;
+    for (const m of state.meetings) {
+      if (m.checkinStatus === 'open' && m.checkinWindow?.expiresAt > now) {
+        next = Math.min(next, m.checkinWindow.expiresAt);
+      }
+    }
+    if (Number.isFinite(next)) {
+      state.expiryTimer = setTimeout(() => {
+        renderAll();
+        if (!$('detailModal').classList.contains('hidden')) renderDetailModal(true);
+        const entry = state.meetings.find((m) => m.id === state.codeCheckinMeetingId);
+        if (entry && displayStatus(entry) === 'expired') {
+          closeModal('codeCheckinModal');
+          toast(t('err_expired_code'), true);
+        }
+      }, next - now);
+    }
     renderMeetingsTab();
     if (state.activeTab === 'mine') renderMineTab();
     if (state.activeTab === 'stats') renderStatsTab();
@@ -505,7 +583,7 @@
   function renderMeetingsTab() {
     const today = todayStr();
     const todayCount = state.meetings.filter((m) => m.date === today).length;
-    const openCount = state.meetings.filter((m) => m.checkinStatus === 'open').length;
+    const openCount = state.meetings.filter((m) => displayStatus(m) === 'open').length;
     const totalCheckins = state.meetings.reduce((sum, m) => sum + ((m.stats && m.stats.presentCount) || 0), 0);
     const pendingMinutes = state.meetings.filter((m) => !(m.stats && m.stats.minutesUploaded)).length;
 
@@ -523,7 +601,7 @@
     const kw = $('fSearch').value.trim().toLowerCase();
 
     const filtered = sortedMeetings(state.meetings).filter((m) => {
-      if (stFilter && m.checkinStatus !== stFilter) return false;
+      if (stFilter && displayStatus(m) !== stFilter) return false;
       if (minFilter === 'uploaded' && !(m.stats && m.stats.minutesUploaded)) return false;
       if (minFilter === 'pending' && (m.stats && m.stats.minutesUploaded)) return false;
       if (fromDate && m.date < fromDate) return false;
@@ -578,15 +656,14 @@
           fbPill = `<span class="pill pill-pending">${esc(t('feedbackPendingBadge'))}</span>`;
         }
       }
-      const qrTag = m.qrMode === 'dynamic'
-        ? t('qrModeTagDynamic', { n: m.qrRefreshSeconds })
-        : t('qrModeTagStatic');
+      const validMin = m.checkinWindow?.validMinutes || m.checkinValidMinutes || 15;
+      const canCodeSign = canEnterCode(m);
 
       return `
-        <div class="meeting-card st-${esc(m.checkinStatus)}">
+        <div class="meeting-card st-${esc(displayStatus(m))}">
           <div class="meeting-main">
             <div class="meeting-head">
-              ${statusPill(m.checkinStatus)}
+              ${statusPill(displayStatus(m))}
               ${trainingPill}
               <span class="meeting-title" data-open-detail="${esc(m.id)}">${esc(m.title)}</span>
               ${minPill}
@@ -597,7 +674,7 @@
               <span class="meta-item">${icon('calendar')}<span class="tabular">${esc(m.date)} ${esc(m.startTime)}–${esc(m.endTime)}</span></span>
               ${m.location ? `<span class="meta-item">${icon('pin')}<span>${esc(m.location)}</span></span>` : ''}
               ${m.hostName ? `<span class="meta-item">${icon('mic')}<span>${esc(m.hostName)}</span></span>` : ''}
-              <span class="meta-item">${icon(m.qrMode === 'dynamic' ? 'shield' : 'qr')}<span>${esc(qrTag)}</span></span>
+              <span class="meta-item">${icon('shield')}<span>${esc(t('qrValidTag', { n: validMin }))}</span></span>
             </div>
             <div class="meeting-progress">
               <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
@@ -605,10 +682,11 @@
             </div>
           </div>
           <div class="meeting-actions">
-            ${m.canManage ? `<a class="btn btn-soft btn-sm" href="/screen?id=${encodeURIComponent(m.id)}" target="_blank" rel="noopener">${icon('qr')}<span>${esc(t('openScreen'))}</span></a>` : ''}
+            ${canCodeSign ? `<button type="button" class="btn btn-primary btn-sm" data-open-code-checkin="${esc(m.id)}">${icon('check')}<span>${esc(t('codeCheckinBtn'))}</span></button>` : ''}
+            ${m.canManage ? `<button type="button" class="btn btn-soft btn-sm" data-open-qr="${esc(m.id)}">${icon('qr')}<span>${esc(t('openQrPopup'))}</span></button>` : ''}
             ${isTraining ? `<button type="button" class="btn btn-soft btn-sm" data-open-feedback="${esc(m.id)}">${icon('star')}<span>${esc(t('tabFeedback'))}</span></button>` : ''}
             <button type="button" class="btn btn-ghost btn-sm" data-open-minutes="${esc(m.id)}">${icon('file')}<span>${esc(t('tabMinutes'))}</span></button>
-            <button type="button" class="btn btn-primary btn-sm" data-open-detail="${esc(m.id)}">${esc(t('viewDetail'))}</button>
+            <button type="button" class="btn ${canCodeSign ? 'btn-ghost' : 'btn-primary'} btn-sm" data-open-detail="${esc(m.id)}">${esc(t('viewDetail'))}</button>
           </div>
         </div>
       `;
@@ -791,7 +869,8 @@
             </div>
           </div>
           <div class="mine-actions">
-            ${m.canManage && m.checkinStatus === 'open' ? `<a class="btn btn-soft btn-sm" href="/screen?id=${encodeURIComponent(m.id)}" target="_blank" rel="noopener">${icon('qr')}<span>${esc(t('openScreen'))}</span></a>` : ''}
+            ${canEnterCode(m) ? `<button type="button" class="btn btn-primary btn-sm" data-open-code-checkin="${esc(m.id)}">${icon('check')}<span>${esc(t('codeCheckinBtn'))}</span></button>` : ''}
+            ${m.canManage ? `<button type="button" class="btn btn-soft btn-sm" data-open-qr="${esc(m.id)}">${icon('qr')}<span>${esc(t('openQrPopup'))}</span></button>` : ''}
             ${feedbackAction}
             ${primaryAction}
             <button type="button" class="btn btn-ghost btn-sm" data-open-detail="${esc(m.id)}">${esc(t('viewDetail'))}</button>
@@ -1093,7 +1172,7 @@
     const { items, memberRows } = buildStatsData();
 
     const totalMeetings = items.length;
-    const openMeetings = items.filter((x) => x.meeting.checkinStatus === 'open').length;
+    const openMeetings = items.filter((x) => displayStatus(x.meeting) === 'open').length;
     const closedMeetings = items.filter((x) => x.meeting.checkinStatus === 'closed').length;
     const totalAttend = items.reduce((s, x) => s + (x.stats.presentCount || 0), 0);
     const rateList = items.map((x) => x.stats.attendanceRate).filter((v) => typeof v === 'number');
@@ -1557,10 +1636,6 @@
     hint.textContent = n > 0 ? t('fWecomNotifyTargetCount', { n }) : '';
   }
 
-  function updateQrRefreshVisibility() {
-    $('mQrRefreshField').classList.toggle('hidden', $('mQrMode').value !== 'dynamic');
-  }
-
   function openMeetingModal(meeting) {
     const isEdit = !!meeting;
     $('meetingModalTitle').textContent = t(isEdit ? 'editMeetingTitle' : 'createMeetingTitle');
@@ -1575,9 +1650,10 @@
     $('mEnd').value = isEdit ? meeting.endTime : `${hhEnd}:00`;
     $('mLocation').value = isEdit ? (meeting.location || '') : '';
     $('mHost').value = isEdit ? (meeting.hostName || '') : (state.user ? state.user.name : '');
-    $('mStatus').value = isEdit ? meeting.checkinStatus : 'open';
-    $('mQrMode').value = isEdit ? meeting.qrMode : (state.meta.defaultQrMode || 'dynamic');
-    $('mQrRefresh').value = isEdit ? meeting.qrRefreshSeconds : (state.meta.defaultQrRefreshSeconds || 60);
+    $('mStatus').value = isEdit ? meeting.checkinStatus : 'pending';
+    $('mValidMinutes').value = isEdit
+      ? (meeting.checkinValidMinutes || 15)
+      : (state.meta.defaultCheckinValidMinutes || 15);
     $('mLateGrace').value = isEdit ? meeting.lateGraceMinutes : (state.meta.defaultLateGraceMinutes || 10);
     $('mAllowWalkIn').checked = isEdit ? meeting.allowWalkIn !== false : true;
     $('mAgenda').value = isEdit ? (meeting.agenda || '') : '';
@@ -1599,8 +1675,175 @@
     if ($('mFeedbackAnonymous')) $('mFeedbackAnonymous').checked = isEdit ? Boolean(meeting.feedbackAnonymous) : false;
     renderMeetingFormChips();
     updateTrainingSectionVisibility();
-    updateQrRefreshVisibility();
     openModal('meetingModal');
+  }
+
+  /* ------------------------------ 签到码弹窗（二维码 + 4 位验证码） ------------------------------ */
+
+  function currentQrModalMeeting() {
+    return state.meetings.find((m) => m.id === state.qrModalMeetingId) || null;
+  }
+
+  async function openQrCodeModal(meetingId, { justCreated = false } = {}) {
+    if (state.qrModalTimer) {
+      clearInterval(state.qrModalTimer);
+      state.qrModalTimer = null;
+    }
+    state.qrModalMeetingId = meetingId;
+    state.qrModalData = null;
+    state.qrModalJustCreated = Boolean(justCreated);
+    state.qrModalBusy = false;
+    openModal('qrCodeModal');
+    renderQrCodeModal();
+    state.qrModalTimer = setInterval(tickQrModalCountdown, 1000);
+    await fetchQrModalData(false);
+  }
+
+  async function fetchQrModalData(rotate = false) {
+    const id = state.qrModalMeetingId;
+    if (!id || state.qrModalBusy) return;
+    const timer = state.qrModalTimer;
+    state.qrModalBusy = true;
+    try {
+      const data = rotate
+        ? await api('POST', `/api/meetings/${encodeURIComponent(id)}/qr/rotate`)
+        : await api('GET', `/api/meetings/${encodeURIComponent(id)}/qr`);
+      if (state.qrModalTimer !== timer) return;
+      state.qrModalData = data;
+      state.qrModalClockOffset = (data.serverNow || Date.now()) - Date.now();
+      if (data.meeting) {
+        const idx = state.meetings.findIndex((x) => x.id === data.meeting.id);
+        if (idx >= 0) state.meetings[idx] = data.meeting;
+        else state.meetings.unshift(data.meeting);
+        renderAll();
+      }
+      renderQrCodeModal();
+      if (rotate) toast(t('saved'));
+    } catch (e) {
+      if (state.qrModalTimer === timer) toast(e.message, true);
+    } finally {
+      if (state.qrModalTimer === timer) state.qrModalBusy = false;
+    }
+  }
+
+  function tickQrModalCountdown() {
+    if (!state.qrModalMeetingId || !state.qrModalData || !state.qrModalData.active) return;
+    const serverNow = Date.now() + state.qrModalClockOffset;
+    const leftMs = Math.max(0, state.qrModalData.expiresAt - serverNow);
+    if (leftMs <= 0) {
+      state.qrModalData.active = false;
+      state.qrModalData.expired = true;
+      state.qrModalData.remainingSeconds = 0;
+      renderQrCodeModal();
+      return;
+    }
+    const totalMs = Math.max(60 * 1000, (state.qrModalData.validMinutes || 15) * 60 * 1000);
+    const pct = Math.max(0, Math.min(100, (leftMs / totalMs) * 100));
+    const fill = $('qrModalCountdownFill');
+    const txt = $('qrModalCountdownText');
+    if (fill) fill.style.width = pct + '%';
+    if (txt) txt.textContent = t('qrModalRemaining', { time: formatCountdown(leftMs / 1000) });
+  }
+
+  function renderQrCodeModal() {
+    const m = currentQrModalMeeting();
+    if (!m) return;
+    const qr = state.qrModalData;
+    const validMin = (qr && qr.validMinutes) || m.checkinValidMinutes || 15;
+    const st = (qr && qr.checkinStatus) || m.checkinStatus;
+    const isActive = st === 'open' && Boolean(qr && qr.active);
+    const isExpired = st === 'open' && qr && !qr.active;
+
+    $('qrModalTitle').textContent = m.title;
+    $('qrModalSub').textContent = `${m.date} ${m.startTime}–${m.endTime}${m.location ? ' · ' + m.location : ''}`;
+    $('qrModalCreatedBanner').classList.toggle('hidden', !state.qrModalJustCreated);
+
+    const body = $('qrModalBody');
+    const foot = $('qrModalFoot');
+
+    if (!qr) {
+      body.innerHTML = `<div class="empty">Loading...</div>`;
+      foot.innerHTML = `<div class="grow"></div><button type="button" class="btn btn-ghost" data-close="qrCodeModal">${esc(t('close'))}</button>`;
+      return;
+    }
+
+    if (st === 'pending') {
+      body.innerHTML = `
+        <div class="qr-modal-state-box">
+          <div class="qr-modal-state-icon">${icon('qr', 'ico ico-lg')}</div>
+          <h4>${esc(t('qrModalPendingTitle'))}</h4>
+          <p>${esc(t('qrModalPendingDesc', { n: validMin }))}</p>
+          <button type="button" id="qrModalRotateBtn" class="btn btn-primary btn-lg">${icon('qr')}<span>${esc(t('qrModalStartBtn', { n: validMin }))}</span></button>
+        </div>
+      `;
+    } else if (st === 'closed') {
+      body.innerHTML = `
+        <div class="qr-modal-state-box">
+          <div class="qr-modal-state-icon">${icon('clock', 'ico ico-lg')}</div>
+          <h4>${esc(t('qrModalClosedTitle'))}</h4>
+          <p>${esc(t('qrModalClosedDesc'))}</p>
+          <button type="button" id="qrModalRotateBtn" class="btn btn-primary">${icon('refresh')}<span>${esc(t('qrModalReopenBtn', { n: validMin }))}</span></button>
+        </div>
+      `;
+    } else if (isExpired) {
+      body.innerHTML = `
+        <div class="qr-modal-state-box warn">
+          <div class="qr-modal-state-icon">${icon('clock', 'ico ico-lg')}</div>
+          <h4>${esc(t('qrModalExpiredTitle'))}</h4>
+          <p>${esc(t('qrModalExpiredDesc', { n: validMin }))}</p>
+          <button type="button" id="qrModalRotateBtn" class="btn btn-primary">${icon('refresh')}<span>${esc(t('qrModalRefreshBtn', { n: m.checkinValidMinutes || 15 }))}</span></button>
+        </div>
+      `;
+    } else if (isActive) {
+      const digits = String(qr.code || '----').padStart(4, '-').slice(0, 4).split('');
+      const leftSec = Math.max(0, Math.ceil((qr.expiresAt - (Date.now() + state.qrModalClockOffset)) / 1000));
+      const pct = Math.max(0, Math.min(100, (leftSec / (validMin * 60)) * 100));
+      body.innerHTML = `
+        <div class="qr-modal-grid">
+          <div class="qr-modal-qr-wrap">${qr.svg || ''}</div>
+          <div class="qr-modal-code-panel">
+            <div>
+              <div class="qr-modal-code-label">${esc(t('qrModalCodeLabel'))}</div>
+              <div class="code-tiles" style="margin-top:6px">
+                ${digits.map((d) => `<span class="code-tile">${esc(d)}</span>`).join('')}
+              </div>
+            </div>
+            <p class="field-hint" style="margin:0">${esc(t('qrModalCodeHint'))}</p>
+            <div class="qr-modal-countdown">
+              <div class="screen-countdown-bar"><div id="qrModalCountdownFill" class="screen-countdown-fill" style="width:${pct}%"></div></div>
+              <div id="qrModalCountdownText" class="qr-modal-countdown-text">${esc(t('qrModalRemaining', { time: formatCountdown(leftSec) }))}</div>
+            </div>
+            <div class="qr-modal-code-actions">
+              <button type="button" id="qrModalCopyCodeBtn" class="btn btn-soft btn-sm">${esc(t('qrModalCopyCode'))}</button>
+              <button type="button" id="qrModalCopyLinkBtn" class="btn btn-ghost btn-sm">${icon('link')}<span>${esc(t('qrModalCopyCodeLink'))}</span></button>
+              <button type="button" id="qrModalDownloadBtn" class="btn btn-ghost btn-sm">${icon('download')}<span>${esc(t('screenDownloadQr'))}</span></button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    foot.innerHTML = `
+      ${isActive ? `<button type="button" id="qrModalRotateBtn" class="btn btn-soft btn-sm">${icon('refresh')}<span>${esc(t('qrModalRefreshBtn', { n: m.checkinValidMinutes || 15 }))}</span></button>` : ''}
+      <a class="btn btn-ghost btn-sm" href="/screen?id=${encodeURIComponent(m.id)}" target="_blank" rel="noopener">${icon('qr')}<span>${esc(t('openScreen'))}</span></a>
+      <button type="button" id="qrModalGoDetailBtn" class="btn btn-ghost btn-sm">${esc(t('viewDetail'))}</button>
+      <div class="grow"></div>
+      <button type="button" class="btn btn-primary btn-sm" data-close="qrCodeModal">${esc(t('close'))}</button>
+    `;
+  }
+
+  /* ------------------------------ 网页端普通参会人「输码签到」弹窗 ------------------------------ */
+
+  function openCodeCheckinModal(meetingId) {
+    const m = state.meetings.find((x) => x.id === meetingId);
+    if (!m) return;
+    state.codeCheckinMeetingId = meetingId;
+    $('ccMeetingTitle').textContent = m.title;
+    $('ccCodeInput').value = '';
+    $('ccError').classList.add('hidden');
+    $('ccSubmitBtn').disabled = false;
+    openModal('codeCheckinModal');
+    setTimeout(() => { try { $('ccCodeInput').focus(); } catch (e) { /* ignore */ } }, 60);
   }
 
   /* ------------------------------ 会议详情、签到与纪要工作台 ------------------------------ */
@@ -1618,7 +1861,7 @@
     renderDetailModal();
   }
 
-  function renderDetailModal() {
+  function renderDetailModal(summaryOnly = false) {
     const m = currentDetailMeeting();
     if (!m) { closeModal('detailModal'); return; }
     const st = m.stats || {};
@@ -1642,13 +1885,16 @@
       ? `<span class="pill ${preStartSent ? 'pill-ok' : 'pill-muted'}">${icon('bell')}<span>${esc(preStartSent ? t('preStartRemindedTag') : t('preStartRemindTag', { n: preStartMin }))}</span></span>`
       : '';
 
+    const validMin = m.checkinWindow?.validMinutes || m.checkinValidMinutes || 15;
+    const canCodeSign = canEnterCode(m);
+
     $('detailSummary').innerHTML = `
       <div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          ${statusPill(m.checkinStatus)}
+          ${statusPill(displayStatus(m))}
           ${isTraining ? `<span class="pill pill-training">${icon('star')}<span>${esc(t('meetingTypeTraining'))}</span></span>` : ''}
           ${isTraining && m.feedbackAnonymous ? `<span class="pill pill-leave">${icon('shield')}<span>${esc(t('feedbackAnonymousTag'))}</span></span>` : ''}
-          <span class="pill pill-muted">${icon(m.qrMode === 'dynamic' ? 'shield' : 'qr')}<span>${esc(m.qrMode === 'dynamic' ? t('qrModeTagDynamic', { n: m.qrRefreshSeconds }) : t('qrModeTagStatic'))}</span></span>
+          <span class="pill pill-muted">${icon('shield')}<span>${esc(t('qrValidTag', { n: validMin }))}</span></span>
           <span class="pill pill-muted">${icon('clock')}<span>${esc(t('graceLabel', { n: m.lateGraceMinutes }))}</span></span>
           ${preStartPill}
         </div>
@@ -1664,7 +1910,9 @@
       </div>
       ${m.agenda ? `<div class="detail-agenda">${esc(m.agenda)}</div>` : ''}
       <div class="detail-toolbar">
-        ${m.canManage ? `<a class="btn btn-primary btn-sm" href="/screen?id=${encodeURIComponent(m.id)}" target="_blank" rel="noopener">${icon('qr')}<span>${esc(t('openScreen'))}</span></a>` : ''}
+        ${canCodeSign ? `<button type="button" class="btn btn-primary btn-sm" data-open-code-checkin="${esc(m.id)}">${icon('check')}<span>${esc(t('codeCheckinBtn'))}</span></button>` : ''}
+        ${m.canManage ? `<button type="button" class="btn ${canCodeSign ? 'btn-soft' : 'btn-primary'} btn-sm" data-open-qr="${esc(m.id)}">${icon('qr')}<span>${esc(t('openQrPopup'))}</span></button>` : ''}
+        ${m.canManage ? `<a class="btn btn-soft btn-sm" href="/screen?id=${encodeURIComponent(m.id)}" target="_blank" rel="noopener">${icon('qr')}<span>${esc(t('openScreen'))}</span></a>` : ''}
         ${m.canManage ? `<button type="button" class="btn ${m.checkinStatus === 'open' ? 'btn-amber' : 'btn-soft'} btn-sm" data-set-status="${esc(nextStatus)}">${esc(toggleLabel)}</button>` : ''}
         <a class="btn btn-ghost btn-sm" href="/api/meetings/${encodeURIComponent(m.id)}/export.csv?lang=${encodeURIComponent(getLang())}">${icon('download')}<span>${esc(t('exportCsv'))}</span></a>
         ${m.canManage ? `<button type="button" class="btn btn-ghost btn-sm" id="detailEditBtn">${icon('edit')}<span>${esc(t('edit'))}</span></button>` : ''}
@@ -1672,6 +1920,7 @@
       </div>
     `;
 
+    if (summaryOnly) return;
     if ($('detailFeedbackTabBtn')) {
       $('detailFeedbackTabBtn').classList.toggle('hidden', !isTraining);
     }
@@ -2186,6 +2435,7 @@
       renderAll();
       if (!$('meetingModal').classList.contains('hidden')) updateWecomNotifyHint();
       if (!$('detailModal').classList.contains('hidden')) renderDetailModal();
+      if (!$('qrCodeModal').classList.contains('hidden')) renderQrCodeModal();
       if (isSettingsOpen()) renderThemePicker();
       return;
     }
@@ -2205,6 +2455,45 @@
 
     const navBtn = ev.target.closest('[data-tab]');
     if (navBtn) { switchTab(navBtn.dataset.tab); return; }
+
+    const openQr = ev.target.closest('[data-open-qr]');
+    if (openQr) { openQrCodeModal(openQr.dataset.openQr, { justCreated: false }); return; }
+
+    const openCodeSign = ev.target.closest('[data-open-code-checkin]');
+    if (openCodeSign) { openCodeCheckinModal(openCodeSign.dataset.openCodeCheckin); return; }
+
+    if (ev.target.closest('#qrModalRotateBtn')) {
+      fetchQrModalData(true);
+      return;
+    }
+    if (ev.target.closest('#qrModalCopyCodeBtn')) {
+      const code = state.qrModalData && state.qrModalData.code;
+      if (code) copyText(code).then(() => toast(t('copied'))).catch(() => toast(code));
+      return;
+    }
+    if (ev.target.closest('#qrModalCopyLinkBtn')) {
+      const link = state.qrModalData && (state.qrModalData.codeUrl || state.qrModalData.url);
+      if (link) copyText(link).then(() => toast(t('copied'))).catch(() => toast(link));
+      return;
+    }
+    if (ev.target.closest('#qrModalDownloadBtn')) {
+      const qr = state.qrModalData;
+      const m = currentQrModalMeeting();
+      if (!qr || !qr.svg) return;
+      const blob = new Blob([qr.svg], { type: 'image/svg+xml;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `checkin-qr-${(m && m.title || state.qrModalMeetingId).replace(/[\\/:*?"<>|]/g, '_')}.svg`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      return;
+    }
+    if (ev.target.closest('#qrModalGoDetailBtn')) {
+      const id = state.qrModalMeetingId;
+      closeModal('qrCodeModal');
+      if (id) openDetailModal(id, 'checkins');
+      return;
+    }
 
     const openDetail = ev.target.closest('[data-open-detail]');
     if (openDetail) { openDetailModal(openDetail.dataset.openDetail, 'checkins'); return; }
@@ -2313,7 +2602,7 @@
       notifyBtn.disabled = true;
       api('POST', `/api/meetings/${encodeURIComponent(m.id)}/notify`, { kind: notifyBtn.dataset.wecomNotify })
         .then((r) => {
-          toast(t('notifySent', { n: r.sentCount || 0 }));
+          toast(t(r.failedCount ? 'notifyPartial' : 'notifySent', { n: r.sentCount, failed: r.failedCount }), !!r.failedCount);
           return refreshData();
         })
         .catch((e) => toast(e.message, true))
@@ -2563,8 +2852,51 @@
 
   // 会议表单
   $('newMeetingBtn').addEventListener('click', () => openMeetingModal(null));
-  $('mQrMode').addEventListener('change', updateQrRefreshVisibility);
   if ($('mType')) $('mType').addEventListener('change', updateTrainingSectionVisibility);
+
+  // 网页端输码签到表单
+  $('ccCodeInput').addEventListener('input', () => {
+    const cleaned = $('ccCodeInput').value.replace(/\D/g, '').slice(0, 4);
+    if ($('ccCodeInput').value !== cleaned) $('ccCodeInput').value = cleaned;
+    $('ccError').classList.add('hidden');
+  });
+  $('codeCheckinForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const mid = state.codeCheckinMeetingId;
+    if (!mid) return;
+    const code = $('ccCodeInput').value.replace(/\D/g, '').slice(0, 4);
+    if (code.length !== 4) {
+      $('ccError').textContent = t('err_missing_code');
+      $('ccError').classList.remove('hidden');
+      return;
+    }
+    $('ccError').classList.add('hidden');
+    $('ccSubmitBtn').disabled = true;
+    try {
+      const result = await api('POST', `/api/checkin/${encodeURIComponent(mid)}`, { code, method: 'code' });
+      closeModal('codeCheckinModal');
+      toast(result.alreadyCheckedIn
+        ? t('checkinAlreadyTitle') + ' · ' + formatDateTime(result.record.checkedAt)
+        : t('codeCheckinSuccess'));
+      await refreshData();
+    } catch (e) {
+      let msg = e.code ? t('err_' + e.code) : e.message;
+      if (e.code === 'invalid_code' && e.data && typeof e.data.attemptsRemaining === 'number') {
+        msg = t('err_invalid_code_left', { n: e.data.attemptsRemaining });
+      } else if (e.code === 'code_locked') {
+        msg = t('err_code_locked', { sec: (e.data && e.data.retryAfterSeconds) || 60 });
+      }
+      $('ccError').textContent = msg;
+      $('ccError').classList.remove('hidden');
+      $('ccCodeInput').classList.remove('shake');
+      void $('ccCodeInput').offsetWidth;
+      $('ccCodeInput').classList.add('shake');
+      $('ccCodeInput').focus();
+      $('ccCodeInput').select();
+    } finally {
+      $('ccSubmitBtn').disabled = false;
+    }
+  });
   $('selAllExpected').addEventListener('click', () => {
     state.formExpectedIds = new Set(state.users.filter((u) => u.active).map((u) => u.id));
     renderMeetingFormChips();
@@ -2601,8 +2933,7 @@
       location: $('mLocation').value.trim(),
       hostName: $('mHost').value.trim(),
       checkinStatus: $('mStatus').value,
-      qrMode: $('mQrMode').value,
-      qrRefreshSeconds: Number($('mQrRefresh').value) || 60,
+      checkinValidMinutes: Number($('mValidMinutes').value) || 15,
       lateGraceMinutes: Number($('mLateGrace').value) || 0,
       allowWalkIn: $('mAllowWalkIn').checked,
       expectedUserIds: [...state.formExpectedIds],
@@ -2624,20 +2955,20 @@
       closeModal('meetingModal');
       const nr = res.notifyResult;
       if (nr && nr.sent) {
-        toast(t('savedWithNotify', { n: nr.sentCount || 0 }));
+        toast(t(nr.failedCount ? 'notifyPartial' : 'savedWithNotify', { n: nr.sentCount, failed: nr.failedCount }), !!nr.failedCount);
       } else if (nr && nr.skippedReason === 'no_targets') {
         toast(t('savedNotifyNoTargets'));
       } else if (nr && nr.error) {
         toast(t('savedNotifyFailed', { err: nr.error }), true);
       } else {
-        toast(t('saved'));
+        toast(t(id ? 'saved' : 'savedAutoCheckedIn'));
       }
       if (!id && res.meeting) {
         if (!state.meetings.some((x) => x.id === res.meeting.id)) {
           state.meetings.unshift(res.meeting);
         }
         renderAll();
-        openDetailModal(res.meeting.id, 'checkins');
+        openQrCodeModal(res.meeting.id, { justCreated: true });
       }
       await refreshData();
     } catch (e) {
@@ -2829,8 +3160,7 @@
   });
 
   $('settingsBtn').addEventListener('click', () => {
-    $('setQrMode').value = state.meta.defaultQrMode || 'dynamic';
-    $('setQrRefresh').value = state.meta.defaultQrRefreshSeconds || 60;
+    $('setCheckinValidMinutes').value = state.meta.defaultCheckinValidMinutes || 15;
     $('setLateGrace').value = state.meta.defaultLateGraceMinutes || 10;
     if ($('setWecomAutoSync')) $('setWecomAutoSync').value = state.meta.wecomAutoSyncMinutes != null ? state.meta.wecomAutoSyncMinutes : 15;
     const savedTheme = window.MS_THEME
@@ -2849,8 +3179,7 @@
         : 'warm-pine';
       await api('PATCH', '/api/settings', {
         theme: chosenTheme,
-        defaultQrMode: $('setQrMode').value,
-        defaultQrRefreshSeconds: Number($('setQrRefresh').value) || 60,
+        defaultCheckinValidMinutes: Number($('setCheckinValidMinutes').value) || 15,
         defaultLateGraceMinutes: Number($('setLateGrace').value) || 0,
         wecomAutoSyncMinutes: $('setWecomAutoSync') ? (Number($('setWecomAutoSync').value) || 0) : 15
       });

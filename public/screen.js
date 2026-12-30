@@ -43,6 +43,7 @@
     latestRecordId: '',
     sse: null,
     tickTimer: null,
+    reloadQr: false,
     refreshingQr: false
   };
 
@@ -83,6 +84,23 @@
     const d = new Date(ms);
     const p = (n) => String(n).padStart(2, '0');
     return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  }
+
+  function formatCountdown(sec) {
+    const s = Math.max(0, Math.ceil(Number(sec) || 0));
+    const mm = String(Math.floor(s / 60)).padStart(2, '0');
+    const ss = String(s % 60).padStart(2, '0');
+    return `${mm}:${ss}`;
+  }
+
+  function renderCodeTiles(code, active) {
+    const digits = (active && /^\d{4}$/.test(String(code || '')))
+      ? String(code).split('')
+      : ['-', '-', '-', '-'];
+    const wrap = $('screenCodeDigits');
+    if (!wrap) return;
+    wrap.className = 'code-tiles screen-code-tiles' + (active ? '' : ' expired');
+    wrap.innerHTML = digits.map((d) => `<span class="code-tile">${esc(d)}</span>`).join('');
   }
 
   function updateClock() {
@@ -142,8 +160,9 @@
     $('screenLoginOverlay').classList.add('hidden');
 
     const pill = $('screenStatusPill');
-    pill.className = statusPillClass(m.checkinStatus);
-    pill.textContent = t('st_' + m.checkinStatus);
+    const isExpired = m.checkinStatus === 'open' && state.qr && state.qr.expired;
+    pill.className = isExpired ? 'pill pill-pending' : statusPillClass(m.checkinStatus);
+    pill.textContent = isExpired ? t('qrExpiredTag') : t('st_' + m.checkinStatus);
 
     const toggleBtn = $('toggleStatusBtn');
     toggleBtn.classList.remove('hidden');
@@ -155,9 +174,8 @@
       toggleBtn.className = 'screen-btn primary';
     }
 
-    $('screenModeTag').innerHTML = `${icon(m.qrMode === 'dynamic' ? 'shield' : 'qr')}<span>${esc(
-      m.qrMode === 'dynamic' ? t('qrModeTagDynamic', { n: m.qrRefreshSeconds }) : t('qrModeTagStatic')
-    )}</span>`;
+    const validMin = m.checkinWindow?.validMinutes || m.checkinValidMinutes || 15;
+    $('screenModeTag').innerHTML = `${icon('shield')}<span>${esc(t('qrValidTag', { n: validMin }))}</span>`;
     $('screenTitle').textContent = m.title;
 
     const metaItems = [
@@ -201,45 +219,97 @@
   }
 
   function renderQr() {
-    if (!state.qr || !state.meeting) return;
-    $('screenQrBox').innerHTML = state.qr.svg;
-    const isPaused = state.meeting.checkinStatus !== 'open';
-    $('screenQrBox').style.opacity = isPaused ? '0.28' : '1';
-    $('screenQrSub').textContent = isPaused ? t('screenPausedTip') : t('screenSubtitle');
+    if (!state.meeting) return;
+    const m = state.meeting;
+    const qr = state.qr || {};
+    const validMin = m.checkinValidMinutes || 15;
+    const isActive = m.checkinStatus === 'open' && Boolean(qr.active);
+    const isExpired = m.checkinStatus === 'open' && !isActive;
 
-    if (state.qr.mode === 'static') {
-      $('screenCountdownFill').style.width = '100%';
-      $('screenCountdownText').textContent = t('screenStaticTip');
+    $('screenQrBox').innerHTML = qr.svg || '';
+    $('screenQrBox').style.opacity = isActive ? '1' : '0.18';
+    renderCodeTiles(qr.code, isActive);
+
+    const pill = $('screenStatusPill');
+    pill.className = isExpired ? 'pill pill-pending' : statusPillClass(m.checkinStatus);
+    pill.textContent = isExpired ? t('qrExpiredTag') : t('st_' + m.checkinStatus);
+
+    const overlay = $('screenStageOverlay');
+    const overlayText = $('screenOverlayText');
+    const overlayBtn = $('screenOverlayBtn');
+    if (isActive) {
+      overlay.classList.add('hidden');
+      $('screenQrSub').textContent = t('screenSubtitle');
     } else {
+      overlay.classList.remove('hidden');
+      if (m.checkinStatus === 'pending') {
+        $('screenQrSub').textContent = t('screenPendingTip');
+        overlayText.textContent = t('qrModalPendingTitle');
+        overlayBtn.textContent = t('screenStartNow', { n: validMin });
+      } else if (m.checkinStatus === 'closed') {
+        $('screenQrSub').textContent = t('screenClosedTip');
+        overlayText.textContent = t('qrModalClosedTitle');
+        overlayBtn.textContent = t('qrModalReopenBtn', { n: validMin });
+      } else {
+        $('screenQrSub').textContent = t('screenExpiredTip');
+        overlayText.textContent = t('qrModalExpiredTitle');
+        overlayBtn.textContent = t('screenRotateQr', { n: validMin });
+      }
+    }
+
+    const rotateText = $('rotateQrBtnText');
+    if (rotateText) {
+      rotateText.textContent = m.checkinStatus === 'pending'
+        ? t('screenStartNow', { n: validMin })
+        : t('screenRotateQr', { n: validMin });
+    }
+    $('downloadQrBtn').disabled = !isActive || !qr.svg;
+    $('copyLinkBtn').disabled = !qr.codeUrl;
+
+    if (isActive) {
       updateCountdown();
+    } else {
+      $('screenCountdownFill').style.width = '0%';
+      $('screenCountdownText').textContent = m.checkinStatus === 'pending'
+        ? t('screenPendingTip')
+        : (m.checkinStatus === 'closed' ? t('screenClosedTip') : t('screenExpiredTip'));
     }
   }
 
   function updateCountdown() {
     updateClock();
-    if (!state.qr || state.qr.mode !== 'dynamic') return;
+    if (!state.qr || !state.meeting || state.meeting.checkinStatus !== 'open' || !state.qr.active) return;
     const serverNow = Date.now() + state.clockOffset;
-    const totalMs = (state.qr.refreshSeconds || 60) * 1000;
+    const totalMs = Math.max(60 * 1000, (state.qr.validMinutes || 15) * 60 * 1000);
     const leftMs = Math.max(0, state.qr.expiresAt - serverNow);
-    const leftSec = Math.ceil(leftMs / 1000);
     const pct = Math.max(0, Math.min(100, (leftMs / totalMs) * 100));
     $('screenCountdownFill').style.width = pct + '%';
-    $('screenCountdownText').textContent = t('screenDynamicTip', { sec: leftSec });
 
-    if (leftMs <= 400 && !state.refreshingQr && state.meeting && state.meeting.checkinStatus === 'open') {
-      fetchQr();
+    if (leftMs <= 0) {
+      state.qr.active = false;
+      state.qr.expired = true;
+      state.qr.remainingSeconds = 0;
+      renderQr();
+      return;
     }
+    $('screenCountdownText').textContent = t('screenCountdownTip', { time: formatCountdown(leftMs / 1000) });
   }
 
   async function fetchQr(rotate = false) {
-    if (state.refreshingQr || !meetingId) return;
+    if (!meetingId) return;
+    if (state.refreshingQr) {
+      if (!rotate) state.reloadQr = true;
+      return;
+    }
     state.refreshingQr = true;
     try {
       const data = rotate
         ? await api('POST', `/api/meetings/${encodeURIComponent(meetingId)}/qr/rotate`)
         : await api('GET', `/api/meetings/${encodeURIComponent(meetingId)}/qr`);
+      if (data.meeting) state.meeting = data.meeting;
       state.qr = data;
       state.clockOffset = (data.serverNow || Date.now()) - Date.now();
+      renderMeeting();
       renderQr();
       if (rotate) toast(t('saved'));
     } catch (e) {
@@ -247,6 +317,10 @@
       else toast(e.message, true);
     } finally {
       state.refreshingQr = false;
+      if (state.reloadQr) {
+        state.reloadQr = false;
+        fetchQr();
+      }
     }
   }
 
@@ -292,6 +366,7 @@
     const es = new EventSource('/api/events');
     state.sse = es;
     es.addEventListener('connected', () => {
+      syncMeeting(true);
       $('screenLiveDot').textContent = t('connected');
       $('screenLiveDot').className = 'pill pill-open';
     });
@@ -309,7 +384,9 @@
         toast(`${data.record.name} · ${t('screenJustSigned')}`);
       } catch (e) { /* 忽略 */ }
     });
-    es.addEventListener('changed', async () => {
+    window.addEventListener('online', () => syncMeeting(true));
+    es.addEventListener('changed', () => syncMeeting(false));
+    async function syncMeeting(force) {
       try {
         const res = await api('GET', `/api/meetings/${encodeURIComponent(meetingId)}`);
         const prevTheme = window.MS_THEME ? window.MS_THEME.get() : '';
@@ -317,17 +394,18 @@
         if (window.MS_THEME && res.theme) {
           window.MS_THEME.apply(res.theme, { persist: true });
         }
-        const prevMode = state.meeting && state.meeting.qrMode;
-        const prevRefresh = state.meeting && state.meeting.qrRefreshSeconds;
+        const prevStatus = state.meeting && state.meeting.checkinStatus;
+        const prevExp = state.meeting && state.meeting.checkinWindow && state.meeting.checkinWindow.expiresAt;
         state.meeting = res.meeting;
         renderMeeting();
-        if (themeChanged || prevMode !== state.meeting.qrMode || prevRefresh !== state.meeting.qrRefreshSeconds) {
+        const nextExp = state.meeting && state.meeting.checkinWindow && state.meeting.checkinWindow.expiresAt;
+        if (force || themeChanged || prevStatus !== state.meeting.checkinStatus || prevExp !== nextExp) {
           fetchQr(false);
         } else {
           renderQr();
         }
-      } catch (e) { /* 忽略 */ }
-    });
+      } catch (e) { toast(e.message, true); }
+    }
     es.onerror = () => {
       $('screenLiveDot').textContent = t('disconnected');
       $('screenLiveDot').className = 'pill pill-pending';
@@ -364,14 +442,18 @@
     try {
       const res = await api('PATCH', `/api/meetings/${encodeURIComponent(meetingId)}/status`, { checkinStatus: next });
       state.meeting = res.meeting;
+      if (res.qr) {
+        state.qr = res.qr;
+        state.clockOffset = (res.qr.serverNow || Date.now()) - Date.now();
+      }
       renderMeeting();
-      if (next === 'open') await fetchQr(false);
-      else renderQr();
+      renderQr();
       toast(t('saved'));
     } catch (e) { toast(e.message, true); }
   });
 
   $('rotateQrBtn').addEventListener('click', () => fetchQr(true));
+  $('screenOverlayBtn').addEventListener('click', () => fetchQr(true));
 
   $('downloadQrBtn').addEventListener('click', () => {
     if (!state.qr || !state.qr.svg) return;
@@ -384,12 +466,13 @@
   });
 
   $('copyLinkBtn').addEventListener('click', async () => {
-    if (!state.qr || !state.qr.url) return;
+    const link = state.qr && (state.qr.codeUrl || state.qr.url);
+    if (!link) return;
     try {
-      await navigator.clipboard.writeText(state.qr.url);
+      await navigator.clipboard.writeText(link);
       toast(t('copied'));
     } catch (e) {
-      prompt(t('screenCopyLink'), state.qr.url);
+      prompt(t('screenCopyLink'), link);
     }
   });
 

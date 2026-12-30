@@ -137,8 +137,7 @@ const DEFAULT_DATA = () => ({
   meetings: [],
   meta: {
     theme: meetings.DEFAULT_THEME,
-    defaultQrMode: 'dynamic',
-    defaultQrRefreshSeconds: meetings.DEFAULT_QR_REFRESH_SECONDS,
+    defaultCheckinValidMinutes: meetings.DEFAULT_CHECKIN_VALID_MINUTES,
     defaultLateGraceMinutes: meetings.DEFAULT_LATE_GRACE_MINUTES,
     wecomAutoSyncMinutes: 15,
     lastWecomSyncAt: 0,
@@ -429,10 +428,6 @@ ${ok ? '<div class="spin"></div><h2>登录成功，正在进入...</h2>' : `<h2>
 </div>${script}</body></html>`;
 }
 
-function escapeCardText(value) {
-  return String(value || '').replace(/[&<>]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch]));
-}
-
 function formatWecomApiError(err) {
   const msg = String(err && err.message || err || '');
   if (msg.includes('60020')) {
@@ -569,6 +564,90 @@ const feedbackInviteRetryState = new Map();
 const feedbackSummarizingIds = new Set();
 const feedbackSummaryRetryState = new Map();
 
+// 失败次数随会议保存，签发新轮次时一起清空。
+function getCodeAttemptState(meeting, userId, nowMs = Date.now()) {
+  const entry = meeting.codeAttempts?.[userId];
+  if (!entry) {
+    return { locked: false, fails: 0, attemptsRemaining: meetings.CODE_MAX_ATTEMPTS, retryAfterSeconds: 0 };
+  }
+  if (entry.lockedUntil > 0 && nowMs < entry.lockedUntil) {
+    return {
+      locked: true,
+      fails: entry.fails,
+      attemptsRemaining: 0,
+      retryAfterSeconds: Math.max(1, Math.ceil((entry.lockedUntil - nowMs) / 1000))
+    };
+  }
+  if (entry.lockedUntil > 0 && nowMs >= entry.lockedUntil) {
+    delete meeting.codeAttempts[userId];
+    return { locked: false, fails: 0, attemptsRemaining: meetings.CODE_MAX_ATTEMPTS, retryAfterSeconds: 0 };
+  }
+  return {
+    locked: false,
+    fails: entry.fails,
+    attemptsRemaining: Math.max(0, meetings.CODE_MAX_ATTEMPTS - entry.fails),
+    retryAfterSeconds: 0
+  };
+}
+
+function recordCodeAttemptFail(meeting, userId, nowMs = Date.now()) {
+  const fails = getCodeAttemptState(meeting, userId, nowMs).fails + 1;
+  const locked = fails >= meetings.CODE_MAX_ATTEMPTS;
+  const lockedUntil = locked ? nowMs + meetings.CODE_LOCK_MS : 0;
+  meeting.codeAttempts[userId] = { fails, lockedUntil };
+  return {
+    locked,
+    fails,
+    attemptsRemaining: Math.max(0, meetings.CODE_MAX_ATTEMPTS - fails),
+    retryAfterSeconds: locked ? Math.ceil(meetings.CODE_LOCK_MS / 1000) : 0
+  };
+}
+
+function buildQrPayload(req, m, nowMs = Date.now()) {
+  const issued = meetings.createCheckinToken(m, nowMs);
+  const base = getPublicBase(req);
+  const codeUrl = `${base}/checkin?id=${encodeURIComponent(m.id)}&mode=code`;
+  const checkinUrl = issued.token
+    ? `${base}/checkin?id=${encodeURIComponent(m.id)}&t=${encodeURIComponent(issued.token)}`
+    : '';
+  const svg = checkinUrl
+    ? qrcode.toSvg(checkinUrl, { quietZone: 4, fg: currentThemePalette().qrFg, bg: '#FFFFFF' })
+    : '';
+  return {
+    meetingId: m.id,
+    checkinStatus: m.checkinStatus,
+    ...issued,
+    url: checkinUrl,
+    codeUrl,
+    svg,
+    serverNow: nowMs
+  };
+}
+
+function deliveryLabel({ sentCount, failedCount }) {
+  return failedCount ? sentCount + '人，失败' + failedCount + '人' : sentCount + '人';
+}
+
+async function sendMeetingInvites(m, targetIds, options) {
+  const restrictedRecorders = new Set(m.recorderIds.filter((id) => !meetings.canAttend(m, id)));
+  const detailsOnly = new Set(store.users.filter((u) => restrictedRecorders.has(u.id)).map((u) => u.wecomUserId.trim()));
+  let sentCount = 0;
+  let lastError;
+  for (const restricted of [false, true]) {
+    const ids = targetIds.filter((id) => detailsOnly.has(id) === restricted);
+    if (!ids.length) continue;
+    const card = meetings.buildMeetingInviteCard(m, { ...options, detailsOnly: restricted });
+    try {
+      const result = await wecom.sendTemplateCardMessage(ids, card);
+      sentCount += result.sentCount;
+    } catch (e) {
+      lastError = e;
+    }
+  }
+  if (!sentCount) throw lastError;
+  return { sentCount, failedCount: targetIds.length - sentCount };
+}
+
 async function runPreStartReminders(nowMs = Date.now()) {
   if (!store || !wecom.isConfigured()) return;
   const baseUrl = String(CONFIG.wecom && CONFIG.wecom.publicBase || '').trim().replace(/\/+$/, '');
@@ -600,7 +679,7 @@ async function runPreStartReminders(nowMs = Date.now()) {
     preStartRemindingIds.add(m.id);
     try {
       const card = meetings.buildPreStartReminderCard(m, { baseUrl, remainMinutes: due.remainMinutes });
-      await wecom.sendTextCardMessage(targetIds, card);
+      const delivery = await wecom.sendTemplateCardMessage(targetIds, card);
       if (store.meetings.includes(m) && meetings.meetingScheduleKey(m) === due.scheduleKey) {
         m.preStartRemindedAt = Date.now();
         m.preStartReminderKey = due.scheduleKey;
@@ -609,7 +688,7 @@ async function runPreStartReminders(nowMs = Date.now()) {
           { id: 'system', name: '系统自动提醒' },
           'wecom.notify.prestart',
           m.id,
-          `${m.title} (${targetIds.length}人)`
+          `${m.title} (${deliveryLabel(delivery)})`
         );
         scheduleSave();
         broadcast('changed', {});
@@ -644,7 +723,7 @@ async function sendTrainingFeedbackSummary(m, { trigger = 'manual', baseUrl = ''
   }
   const base = String(baseUrl || (CONFIG.wecom && CONFIG.wecom.publicBase) || '').trim().replace(/\/+$/, '');
   const card = meetings.buildTrainingFeedbackSummaryCard(m, summary, { baseUrl: base, trigger });
-  await wecom.sendTextCardMessage(targetIds, card);
+  const delivery = await wecom.sendTemplateCardMessage(targetIds, card);
   m.feedback.summarySentAt = Date.now();
   m.feedback.summaryTrigger = trigger;
   m.updatedAt = Date.now();
@@ -656,11 +735,11 @@ async function sendTrainingFeedbackSummary(m, { trigger = 'manual', baseUrl = ''
     actor || { id: 'system', name: '系统自动汇总' },
     'wecom.notify.feedback_summary',
     m.id,
-    `${m.title} (${targetIds.length}人 · ${triggerText})`
+    `${m.title} (${deliveryLabel(delivery)} · ${triggerText})`
   );
   scheduleSave();
   broadcast('changed', {});
-  return { sent: true, sentCount: targetIds.length, trigger };
+  return { sent: true, sentCount: delivery.sentCount, failedCount: delivery.failedCount, trigger };
 }
 
 async function runTrainingFeedbackAutomation(nowMs = Date.now()) {
@@ -693,7 +772,7 @@ async function runTrainingFeedbackAutomation(nowMs = Date.now()) {
           feedbackInvitingIds.add(m.id);
           try {
             const card = meetings.buildTrainingFeedbackInviteCard(m, { baseUrl, isRemind: false });
-            await wecom.sendTextCardMessage(targetIds, card);
+            const delivery = await wecom.sendTemplateCardMessage(targetIds, card);
             if (store.meetings.includes(m) && meetings.meetingEndScheduleKey(m) === inviteDue.scheduleKey) {
               m.feedback.invitedAt = Date.now();
               m.feedback.inviteScheduleKey = inviteDue.scheduleKey;
@@ -702,7 +781,7 @@ async function runTrainingFeedbackAutomation(nowMs = Date.now()) {
                 { id: 'system', name: '系统自动推送' },
                 'wecom.notify.feedback_invite',
                 m.id,
-                `${m.title} (${targetIds.length}人)`
+                `${m.title} (${deliveryLabel(delivery)})`
               );
               scheduleSave();
               broadcast('changed', {});
@@ -838,6 +917,7 @@ async function handleApi(req, res, url) {
     return send(res, 200, {
       version: store.version,
       authenticated: true,
+      serverNow: Date.now(),
       me: me.id,
       user: sanitizeUserOut(me),
       users: store.users.map(sanitizeUserOut),
@@ -1277,17 +1357,21 @@ async function handleApi(req, res, url) {
     }
   }
 
-  // 6. 员工手机扫码签到落地页接口：/api/checkin/:meetingId[/info]
+  // 6. 员工手机扫码/验证码签到落地页接口：/api/checkin/:meetingId[/info]
   if (parts[1] === 'checkin' && parts.length >= 3) {
     const meetingId = parts[2];
     const m = store.meetings.find((x) => x.id === meetingId);
     if (!m) return send(res, 404, { error: 'meeting not found', code: 'not_found' });
 
-    // GET /api/checkin/:id/info?t=...
+    // GET /api/checkin/:id/info?t=...&mode=code|qr
     if (method === 'GET' && parts.length === 4 && parts[3] === 'info') {
       const authRes = requireUser(req);
+      const now = Date.now();
       const token = url.searchParams.get('t') || '';
+      const requestedMode = url.searchParams.get('mode') === 'code' ? 'code' : '';
+      const mode = requestedMode === 'code' || !token ? 'code' : 'qr';
       const organizer = store.users.find((u) => u.id === m.organizerId);
+      const win = meetings.getCheckinWindowState(m, now);
       const baseInfo = {
         id: m.id,
         title: m.title,
@@ -1299,7 +1383,8 @@ async function handleApi(req, res, url) {
         agenda: m.agenda,
         organizerName: organizer ? organizer.name : '',
         checkinStatus: m.checkinStatus,
-        qrMode: m.qrMode,
+        checkinValidMinutes: win.validMinutes,
+        checkinWindow: win,
         lateGraceMinutes: m.lateGraceMinutes,
         minutesUploaded: meetings.hasMinutes(m),
         meetingType: meetings.isTrainingMeeting(m) ? 'training' : 'regular',
@@ -1311,6 +1396,8 @@ async function handleApi(req, res, url) {
           authenticated: false,
           theme: currentThemeId(),
           wecom: { enabled: wecom.isConfigured() },
+          mode,
+          serverNow: now,
           meeting: baseInfo
         });
       }
@@ -1318,16 +1405,24 @@ async function handleApi(req, res, url) {
       const me = authRes.user;
       const existing = m.checkins.find((c) => c.userId === me.id) || null;
       const alreadyCheckedIn = !!(existing && existing.status !== 'leave');
-      const tokenCheck = meetings.verifyCheckinToken(m, token);
-      const isExpected = m.expectedUserIds.length === 0 || m.expectedUserIds.includes(me.id);
+      const eligible = meetings.canAttend(m, me.id);
+      const tokenCheck = mode === 'qr' ? meetings.verifyCheckinToken(m, token, now) : { ok: false, reason: 'missing_token' };
+      const attemptState = getCodeAttemptState(m, me.id, now);
 
       let blockedReason = '';
       if (!alreadyCheckedIn) {
         if (m.checkinStatus === 'pending') blockedReason = 'checkin_pending';
         else if (m.checkinStatus === 'closed') blockedReason = 'checkin_closed';
-        else if (!tokenCheck.ok) blockedReason = tokenCheck.reason;
-        else if (!isExpected && !m.allowWalkIn) blockedReason = 'not_expected';
+        else if (!eligible) blockedReason = 'not_expected';
+        else if (mode === 'qr') {
+          if (!tokenCheck.ok) blockedReason = tokenCheck.reason;
+        } else {
+          if (!win.active) blockedReason = 'expired_code';
+          else if (attemptState.locked) blockedReason = 'code_locked';
+        }
       }
+
+      const canUseCodeFallback = Boolean(!alreadyCheckedIn && m.checkinStatus === 'open' && win.active && eligible);
 
       return send(res, 200, {
         authenticated: true,
@@ -1335,24 +1430,31 @@ async function handleApi(req, res, url) {
         wecom: { enabled: wecom.isConfigured() },
         user: sanitizeUserOut(me),
         meeting: baseInfo,
+        mode,
+        serverNow: now,
         canManage: meetings.canManageMeeting(me, m),
         alreadyCheckedIn,
         myRecord: existing,
         myFeedbackSubmitted: Boolean(meetings.isTrainingMeeting(m) && m.feedback && Array.isArray(m.feedback.responses) && m.feedback.responses.some((r) => r.userId === me.id)),
         tokenValid: tokenCheck.ok,
         tokenReason: tokenCheck.ok ? '' : tokenCheck.reason,
+        canUseCodeFallback,
+        codeAttemptsRemaining: attemptState.attemptsRemaining,
+        codeLockRetryAfterSeconds: attemptState.retryAfterSeconds,
         canCheckin: !alreadyCheckedIn && !blockedReason,
         blockedReason
       });
     }
 
-    // POST /api/checkin/:id { token }
+    // POST /api/checkin/:id { token } 或 { code }
     if (method === 'POST' && parts.length === 3) {
       const authRes = requireUser(req);
       if (authRes.error) return send(res, authRes.status, { error: authRes.error, code: 'login_required' });
       const me = authRes.user;
       const body = await readJsonBody(req);
       const token = String(body.token || '').trim();
+      const rawCode = body.code !== undefined && body.code !== null ? String(body.code).replace(/\s+/g, '') : '';
+      const isCodeMethod = !token && (body.code !== undefined || body.method === 'code');
 
       const existing = m.checkins.find((c) => c.userId === me.id);
       if (existing && existing.status !== 'leave') {
@@ -1368,26 +1470,70 @@ async function handleApi(req, res, url) {
       if (m.checkinStatus === 'closed') {
         return send(res, 400, { error: 'check-in is closed', code: 'checkin_closed' });
       }
-      const tokenCheck = meetings.verifyCheckinToken(m, token);
-      if (!tokenCheck.ok) {
-        return send(res, 400, {
-          error: tokenCheck.reason === 'expired_token' ? 'QR code expired, please rescan' : 'invalid QR code token',
-          code: tokenCheck.reason
-        });
-      }
       const inExpected = m.expectedUserIds.includes(me.id);
-      if (m.expectedUserIds.length > 0 && !inExpected && !m.allowWalkIn) {
+      if (!meetings.canAttend(m, me.id)) {
         return send(res, 403, { error: 'you are not on the attendee list', code: 'not_expected' });
       }
 
       const now = Date.now();
+      let checkinMethod = 'qr';
+      if (isCodeMethod) {
+        const win = meetings.getCheckinWindowState(m, now);
+        if (!win.active) {
+          return send(res, 400, { error: 'check-in code expired, please ask host to refresh', code: 'expired_code' });
+        }
+        const lockState = getCodeAttemptState(m, me.id, now);
+        if (lockState.locked) {
+          return send(res, 429, {
+            error: 'too many wrong code attempts, please try again later',
+            code: 'code_locked',
+            retryAfterSeconds: lockState.retryAfterSeconds,
+            attemptsRemaining: 0
+          });
+        }
+        const codeCheck = meetings.verifyCheckinCode(m, rawCode, now);
+        if (!codeCheck.ok) {
+          if (codeCheck.reason === 'missing_code') {
+            return send(res, 400, { error: 'verification code required', code: 'missing_code' });
+          }
+          if (codeCheck.reason === 'expired_code') {
+            return send(res, 400, { error: 'check-in code expired, please ask host to refresh', code: 'expired_code' });
+          }
+          const failState = recordCodeAttemptFail(m, me.id, now);
+          await flushSave();
+          if (failState.locked) {
+            return send(res, 429, {
+              error: 'too many wrong code attempts, please try again later',
+              code: 'code_locked',
+              retryAfterSeconds: failState.retryAfterSeconds,
+              attemptsRemaining: 0
+            });
+          }
+          return send(res, 400, {
+            error: 'invalid verification code',
+            code: 'invalid_code',
+            attemptsRemaining: failState.attemptsRemaining
+          });
+        }
+        delete m.codeAttempts[me.id];
+        checkinMethod = 'code';
+      } else {
+        const tokenCheck = meetings.verifyCheckinToken(m, token, now);
+        if (!tokenCheck.ok) {
+          return send(res, 400, {
+            error: tokenCheck.reason === 'expired_token' ? 'QR code expired, please rescan' : 'invalid QR code token',
+            code: tokenCheck.reason
+          });
+        }
+      }
+
       const status = meetings.resolveCheckinStatus(m, now);
       const kind = (m.expectedUserIds.length === 0 || inExpected) ? 'expected' : 'walkin';
 
       let record;
       if (existing) {
         existing.status = status;
-        existing.method = 'qr';
+        existing.method = checkinMethod;
         existing.kind = kind;
         existing.checkedAt = now;
         existing.name = me.name;
@@ -1405,7 +1551,7 @@ async function handleApi(req, res, url) {
           department: me.department || '',
           kind,
           status,
-          method: 'qr',
+          method: checkinMethod,
           checkedAt: now,
           operatorId: '',
           operatorName: '',
@@ -1414,7 +1560,7 @@ async function handleApi(req, res, url) {
         m.checkins.unshift(record);
       }
       m.updatedAt = now;
-      recordAudit(me, 'checkin.qr', m.id, `${m.title} (${status})`);
+      recordAudit(me, checkinMethod === 'code' ? 'checkin.code' : 'checkin.qr', m.id, `${m.title} (${status})`);
       scheduleSave();
       const stats = meetings.computeMeetingStats(m, store.users);
       broadcast('checkin', { meetingId: m.id, record, stats });
@@ -1560,32 +1706,60 @@ async function handleApi(req, res, url) {
 
   // 7. 会议与纪要管理：/api/meetings/*
   if (parts[1] === 'meetings') {
-    // POST /api/meetings （全员可发起）
+    // POST /api/meetings （全员可发起；默认发起人自动签到，企微已配置时默认自动发双语通知）
     if (method === 'POST' && parts.length === 2) {
       const authRes = requireUser(req);
       if (authRes.error) return send(res, authRes.status, { error: authRes.error });
       const body = await readJsonBody(req);
-      const { meeting: mt, error } = meetings.cleanMeetingInput(body);
+      const { meeting: mt, error } = meetings.cleanMeetingInput(body, {
+        defaultCheckinValidMinutes: store.meta && store.meta.defaultCheckinValidMinutes
+      });
       if (error) return send(res, 400, { error });
       const now = Date.now();
+      const orgUser = authRes.user;
+      const orgInExpected = mt.expectedUserIds.includes(orgUser.id);
+      const organizerCheckin = {
+        id: uid('c'),
+        userId: orgUser.id,
+        wecomUserId: orgUser.wecomUserId || '',
+        name: orgUser.name,
+        nameEn: orgUser.nameEn || '',
+        department: orgUser.department || '',
+        kind: (mt.expectedUserIds.length === 0 || orgInExpected) ? 'expected' : 'walkin',
+        status: 'ontime',
+        method: 'auto',
+        checkedAt: now,
+        operatorId: '',
+        operatorName: '',
+        note: ''
+      };
       const m = {
         id: uid('m'),
         ...mt,
-        organizerId: authRes.user.id,
+        organizerId: orgUser.id,
         qrSecret: meetings.generateSecret(),
+        checkinCode: '',
+        checkinWindowStartedAt: 0,
+        checkinWindowExpiresAt: 0,
         preStartRemindedAt: 0,
         preStartReminderKey: '',
-        checkins: [],
+        checkins: [organizerCheckin],
         minutes: { content: '', updatedAt: 0, updatedById: '', updatedByName: '', attachments: [] },
         feedback: meetings.normalizeFeedback(null),
         createdAt: now,
         updatedAt: now
       };
+      if (m.checkinStatus === 'open') {
+        meetings.issueCheckinWindow(m, now);
+      }
       store.meetings.unshift(m);
-      recordAudit(authRes.user, 'meeting.create', m.id, m.title);
+      recordAudit(orgUser, 'meeting.create', m.id, m.title);
+      recordAudit(orgUser, 'checkin.auto', m.id, `${m.title} (ontime)`);
 
       let notifyResult = null;
-      if (body && body.notifyOnCreate === true) {
+      const explicitNotify = body && body.notifyOnCreate !== undefined ? Boolean(body.notifyOnCreate) : null;
+      const shouldNotify = explicitNotify === null ? wecom.isConfigured() : explicitNotify;
+      if (shouldNotify) {
         if (!wecom.isConfigured()) {
           notifyResult = { requested: true, sent: false, sentCount: 0, skippedReason: 'wecom_not_configured' };
         } else {
@@ -1593,21 +1767,18 @@ async function handleApi(req, res, url) {
           if (!targetIds.length) {
             notifyResult = { requested: true, sent: false, sentCount: 0, skippedReason: 'no_targets' };
           } else {
-            const card = meetings.buildMeetingInviteCard(m, {
-              baseUrl: getPublicBase(req),
-              organizerName: authRes.user.name,
-              nowMs: now
-            });
             try {
-              await wecom.sendTextCardMessage(targetIds, card);
-              notifyResult = { requested: true, sent: true, sentCount: targetIds.length };
+              const delivery = await sendMeetingInvites(m, targetIds, {
+                baseUrl: getPublicBase(req), organizerName: orgUser.name, nowMs: now
+              });
+              notifyResult = { requested: true, sent: true, ...delivery };
               const due = meetings.getPreStartReminderDueInfo(m, now);
               if (due) {
                 m.preStartRemindedAt = Date.now();
                 m.preStartReminderKey = due.scheduleKey;
                 notifyResult.mergedPreStartReminder = true;
               }
-              recordAudit(authRes.user, 'wecom.notify.invite', m.id, `${m.title} (${targetIds.length}人)`);
+              recordAudit(orgUser, 'wecom.notify.invite', m.id, `${m.title} (${deliveryLabel(delivery)})`);
             } catch (e) {
               notifyResult = { requested: true, sent: false, sentCount: 0, error: formatWecomApiError(e) };
             }
@@ -1617,7 +1788,7 @@ async function handleApi(req, res, url) {
 
       scheduleSave();
       broadcast('changed', {});
-      const payload = { meeting: sanitizeMeetingOut(m, authRes.user) };
+      const payload = { meeting: sanitizeMeetingOut(m, orgUser) };
       if (notifyResult) payload.notifyResult = notifyResult;
       return send(res, 200, payload);
     }
@@ -1642,14 +1813,22 @@ async function handleApi(req, res, url) {
         if (authRes.error) return send(res, authRes.status, { error: authRes.error });
         if (!meetings.canManageMeeting(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
         const body = await readJsonBody(req);
-        const { meeting: mt, error } = meetings.cleanMeetingInput(body, { existing: m });
+        const { meeting: mt, error } = meetings.cleanMeetingInput(body, {
+          existing: m,
+          defaultCheckinValidMinutes: store.meta && store.meta.defaultCheckinValidMinutes
+        });
         if (error) return send(res, 400, { error });
+        const now = Date.now();
+        const prevStatus = m.checkinStatus;
         const prevScheduleKey = meetings.meetingScheduleKey(m);
         const nextScheduleKey = meetings.meetingScheduleKey(mt);
         const prevEndKey = meetings.meetingEndScheduleKey(m);
         const nextEndKey = meetings.meetingEndScheduleKey(mt);
-        Object.assign(m, mt, { updatedAt: Date.now() });
+        Object.assign(m, mt, { updatedAt: now });
         m.feedback = meetings.normalizeFeedback(m.feedback);
+        if (prevStatus !== 'open' && m.checkinStatus === 'open') {
+          meetings.issueCheckinWindow(m, now);
+        }
         if (prevScheduleKey !== nextScheduleKey) {
           m.preStartRemindedAt = 0;
           m.preStartReminderKey = '';
@@ -1682,7 +1861,7 @@ async function handleApi(req, res, url) {
         return send(res, 200, { ok: true });
       }
 
-      // PATCH /api/meetings/:id/status
+      // PATCH /api/meetings/:id/status （切换签到状态；开启时同步签发新一轮 15 分钟二维码与 4 位验证码）
       if (method === 'PATCH' && parts.length === 4 && parts[3] === 'status') {
         const authRes = requireUser(req);
         if (authRes.error) return send(res, authRes.status, { error: authRes.error });
@@ -1691,54 +1870,44 @@ async function handleApi(req, res, url) {
         if (!meetings.CHECKIN_STATUSES.includes(body.checkinStatus)) {
           return send(res, 400, { error: 'invalid checkinStatus' });
         }
+        const now = Date.now();
         m.checkinStatus = body.checkinStatus;
-        m.updatedAt = Date.now();
+        if (m.checkinStatus === 'open') {
+          meetings.issueCheckinWindow(m, now);
+        }
+        m.updatedAt = now;
         recordAudit(authRes.user, 'meeting.status', m.id, `${m.title} -> ${m.checkinStatus}`);
         scheduleSave();
         broadcast('changed', {});
-        return send(res, 200, { meeting: sanitizeMeetingOut(m, authRes.user) });
+        return send(res, 200, {
+          meeting: sanitizeMeetingOut(m, authRes.user),
+          qr: buildQrPayload(req, m, now)
+        });
       }
 
-      // GET /api/meetings/:id/qr （签发签到码与矢量 SVG）
+      // GET /api/meetings/:id/qr （查询当前限时二维码、4 位验证码与倒计时；绝不自动续期过期码）
       if (method === 'GET' && parts.length === 4 && parts[3] === 'qr') {
         const authRes = requireUser(req);
         if (authRes.error) return send(res, authRes.status, { error: authRes.error });
         if (!meetings.canManageMeeting(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
-        const now = Date.now();
-        const issued = meetings.createCheckinToken(m, now);
-        const checkinUrl = `${getPublicBase(req)}/checkin?id=${encodeURIComponent(m.id)}&t=${encodeURIComponent(issued.token)}`;
-        const svg = qrcode.toSvg(checkinUrl, { quietZone: 4, fg: currentThemePalette().qrFg, bg: '#FFFFFF' });
-        return send(res, 200, {
-          meetingId: m.id,
-          checkinStatus: m.checkinStatus,
-          ...issued,
-          url: checkinUrl,
-          svg,
-          serverNow: now
-        });
+        return send(res, 200, buildQrPayload(req, m, Date.now()));
       }
 
-      // POST /api/meetings/:id/qr/rotate （立即作废旧二维码）
+      // POST /api/meetings/:id/qr/rotate （立即开启或刷新新一轮限时二维码与 4 位验证码，同时作废旧码）
       if (method === 'POST' && parts.length === 5 && parts[3] === 'qr' && parts[4] === 'rotate') {
         const authRes = requireUser(req);
         if (authRes.error) return send(res, authRes.status, { error: authRes.error });
         if (!meetings.canManageMeeting(authRes.user, m)) return send(res, 403, { error: 'permission denied' });
-        m.qrSecret = meetings.generateSecret();
-        m.updatedAt = Date.now();
-        recordAudit(authRes.user, 'meeting.qr.rotate', m.id, m.title);
-        scheduleSave();
-        broadcast('changed', {});
         const now = Date.now();
-        const issued = meetings.createCheckinToken(m, now);
-        const checkinUrl = `${getPublicBase(req)}/checkin?id=${encodeURIComponent(m.id)}&t=${encodeURIComponent(issued.token)}`;
-        const svg = qrcode.toSvg(checkinUrl, { quietZone: 4, fg: currentThemePalette().qrFg, bg: '#FFFFFF' });
+        m.checkinStatus = 'open';
+        meetings.issueCheckinWindow(m, now);
+        m.updatedAt = now;
+        recordAudit(authRes.user, 'meeting.qr.rotate', m.id, m.title);
+        await flushSave();
+        broadcast('changed', {});
         return send(res, 200, {
-          meetingId: m.id,
-          checkinStatus: m.checkinStatus,
-          ...issued,
-          url: checkinUrl,
-          svg,
-          serverNow: now
+          ...buildQrPayload(req, m, now),
+          meeting: sanitizeMeetingOut(m, authRes.user)
         });
       }
 
@@ -1998,13 +2167,14 @@ async function handleApi(req, res, url) {
               actor: authRes.user,
               forceManual: true
             });
-            return send(res, 200, { ok: true, sentCount: resSum.sentCount || 0 });
+            return send(res, 200, { ok: true, sentCount: resSum.sentCount || 0, failedCount: resSum.failedCount || 0 });
           } catch (e) {
             return send(res, 502, { error: formatWecomApiError(e) });
           }
         }
 
         let targetIds = [];
+        let delivery;
         let card;
         if (kind === 'feedback_invite' || kind === 'feedback_remind') {
           m.feedback = meetings.normalizeFeedback(m.feedback);
@@ -2017,7 +2187,7 @@ async function handleApi(req, res, url) {
             isRemind: kind === 'feedback_remind'
           });
           try {
-            await wecom.sendTextCardMessage([...new Set(targetIds)], card);
+            delivery = await wecom.sendTemplateCardMessage(targetIds, card);
           } catch (e) {
             return send(res, 502, { error: formatWecomApiError(e) });
           }
@@ -2028,21 +2198,16 @@ async function handleApi(req, res, url) {
             feedbackInviteRetryState.delete(m.id);
           }
           m.updatedAt = now;
-          recordAudit(authRes.user, `wecom.notify.${kind}`, m.id, `${m.title} (${new Set(targetIds).size}人)`);
+          recordAudit(authRes.user, `wecom.notify.${kind}`, m.id, `${m.title} (${deliveryLabel(delivery)})`);
           scheduleSave();
           broadcast('changed', {});
-          return send(res, 200, { ok: true, sentCount: new Set(targetIds).size });
+          return send(res, 200, { ok: true, sentCount: delivery.sentCount, failedCount: delivery.failedCount });
         }
 
         if (kind === 'remind') {
           targetIds = stats.absentUsers.map((u) => u.wecomUserId).filter(Boolean);
           if (!targetIds.length) return send(res, 400, { error: 'no un-checked-in WeCom members to remind' });
-          card = {
-            title: `会议签到提醒：${m.title}`,
-            description: `<div class="gray">${escapeCardText(m.date)} ${escapeCardText(m.startTime)}-${escapeCardText(m.endTime)}${m.location ? ' · ' + escapeCardText(m.location) : ''}</div><div class="normal">您尚未完成本场会议签到，请前往会场扫描大屏二维码签到。</div>`,
-            url: `${base}/?meeting=${encodeURIComponent(m.id)}`,
-            buttonText: '查看会议'
-          };
+          card = meetings.buildCheckinRemindCard(m, { baseUrl: base });
         } else {
           if (!meetings.hasMinutes(m)) return send(res, 400, { error: 'please upload minutes first' });
           const memberIdSet = new Set([
@@ -2054,24 +2219,17 @@ async function handleApi(req, res, url) {
             .map((u) => u && u.wecomUserId)
             .filter(Boolean);
           if (!targetIds.length) return send(res, 400, { error: 'no WeCom members to notify' });
-          const preview = String(m.minutes.content || '').trim().slice(0, 80);
-          const attHint = m.minutes.attachments.length ? `（含 ${m.minutes.attachments.length} 份附件）` : '';
-          card = {
-            title: `会议纪要已归档：${m.title}`,
-            description: `<div class="gray">${escapeCardText(m.date)} ${escapeCardText(m.startTime)}-${escapeCardText(m.endTime)} ${escapeCardText(attHint)}</div><div class="normal">${escapeCardText(preview || '请点击查看并下载完整会议纪要。')}</div>`,
-            url: `${base}/?meeting=${encodeURIComponent(m.id)}&view=minutes`,
-            buttonText: '查看纪要'
-          };
+          card = meetings.buildMinutesArchivedCard(m, { baseUrl: base });
         }
 
         try {
-          await wecom.sendTextCardMessage([...new Set(targetIds)], card);
+          delivery = await wecom.sendTemplateCardMessage(targetIds, card);
         } catch (e) {
           return send(res, 502, { error: formatWecomApiError(e) });
         }
-        recordAudit(authRes.user, `wecom.notify.${kind}`, m.id, `${m.title} (${targetIds.length}人)`);
+        recordAudit(authRes.user, `wecom.notify.${kind}`, m.id, `${m.title} (${deliveryLabel(delivery)})`);
         scheduleSave();
-        return send(res, 200, { ok: true, sentCount: new Set(targetIds).size });
+        return send(res, 200, { ok: true, sentCount: delivery.sentCount, failedCount: delivery.failedCount });
       }
     }
   }
@@ -2110,11 +2268,11 @@ async function handleApi(req, res, url) {
     const authRes = requireUser(req, 'admin');
     if (authRes.error) return send(res, authRes.status, { error: authRes.error });
     const body = await readJsonBody(req);
-    if (body.defaultQrMode === 'dynamic' || body.defaultQrMode === 'static') {
-      store.meta.defaultQrMode = body.defaultQrMode;
-    }
-    if (typeof body.defaultQrRefreshSeconds === 'number') {
-      store.meta.defaultQrRefreshSeconds = Math.max(30, Math.min(300, Math.round(body.defaultQrRefreshSeconds)));
+    if (typeof body.defaultCheckinValidMinutes === 'number') {
+      store.meta.defaultCheckinValidMinutes = Math.max(
+        meetings.MIN_CHECKIN_VALID_MINUTES,
+        Math.min(meetings.MAX_CHECKIN_VALID_MINUTES, Math.round(body.defaultCheckinValidMinutes))
+      );
     }
     if (typeof body.defaultLateGraceMinutes === 'number') {
       store.meta.defaultLateGraceMinutes = Math.max(0, Math.min(180, Math.round(body.defaultLateGraceMinutes)));

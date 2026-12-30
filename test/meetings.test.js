@@ -3,9 +3,19 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const meetings = require('../lib/meetings');
 
-test('cleanMeetingInput 校验必填字段并规整配置', () => {
+test('cleanMeetingInput 校验必填字段并规整配置（默认未开启 + 15 分钟有效时长）', () => {
   assert.ok(meetings.cleanMeetingInput({}).error);
   assert.ok(meetings.cleanMeetingInput({ title: '周会', date: '2026-12-07', startTime: '15:00', endTime: '14:00' }).error);
+
+  const def = meetings.cleanMeetingInput({
+    title: '默认配置会',
+    date: '2026-12-07',
+    startTime: '09:30',
+    endTime: '10:30'
+  });
+  assert.equal(def.error, undefined);
+  assert.equal(def.meeting.checkinStatus, 'pending');
+  assert.equal(def.meeting.checkinValidMinutes, 15);
 
   const ok = meetings.cleanMeetingInput({
     title: '  周一例会 ',
@@ -16,15 +26,16 @@ test('cleanMeetingInput 校验必填字段并规整配置', () => {
     hostName: '叶总',
     expectedUserIds: ['u_1', 'u_1', 'u_2'],
     recorderIds: ['u_2'],
-    qrMode: 'dynamic',
-    qrRefreshSeconds: 10, // 下限 30
-    lateGraceMinutes: 15
+    checkinValidMinutes: 2, // 下限 5
+    lateGraceMinutes: 15,
+    checkinStatus: 'open'
   });
   assert.equal(ok.error, undefined);
   assert.equal(ok.meeting.title, '周一例会');
   assert.deepEqual(ok.meeting.expectedUserIds, ['u_1', 'u_2']);
-  assert.equal(ok.meeting.qrRefreshSeconds, 30);
+  assert.equal(ok.meeting.checkinValidMinutes, 5);
   assert.equal(ok.meeting.lateGraceMinutes, 15);
+  assert.equal(ok.meeting.checkinStatus, 'open');
   assert.equal(ok.meeting.allowWalkIn, true);
 });
 
@@ -46,37 +57,62 @@ test('canManageMeeting 与 canManageMinutes 权限边界：纪要人仅能管纪
   assert.equal(meetings.canManageMinutes(other, m), false);
 });
 
-test('动态二维码令牌防伪、允许单周期宽限、超时与跨会议失效', () => {
+test('限时 15 分钟二维码令牌与 4 位数字验证码同步生效、超时双失效、刷新双换新', () => {
   const m = {
-    id: 'm_dyn',
-    qrMode: 'dynamic',
-    qrRefreshSeconds: 60,
-    qrSecret: '0123456789abcdef0123456789abcdef'
+    id: 'm_timed',
+    checkinStatus: 'open',
+    checkinValidMinutes: 15,
+    qrSecret: '0123456789abcdef0123456789abcdef',
+    checkinCode: '',
+    checkinWindowStartedAt: 0,
+    checkinWindowExpiresAt: 0
   };
-  const t0 = 1700000010000; // slot N
-  const issued = meetings.createCheckinToken(m, t0);
-  assert.equal(issued.mode, 'dynamic');
-  assert.ok(issued.token.startsWith('d.'));
-  assert.equal(meetings.verifyCheckinToken(m, issued.token, t0 + 10000).ok, true);
-  // 下一个周期内仍宽限有效（防止刚扫码跳转企微授权回来时过期）
-  assert.equal(meetings.verifyCheckinToken(m, issued.token, t0 + 60000).ok, true);
-  // 超过两个周期后过期失效
-  const expired = meetings.verifyCheckinToken(m, issued.token, t0 + 130000);
-  assert.equal(expired.ok, false);
-  assert.equal(expired.reason, 'expired_token');
-  // 篡改签名失效
-  assert.equal(meetings.verifyCheckinToken(m, issued.token.slice(0, -1) + '0', t0).ok, false);
-  // 用在另一场会议失效
-  assert.equal(meetings.verifyCheckinToken({ ...m, id: 'm_other' }, issued.token, t0).ok, false);
-});
+  const t0 = 1700000000000;
+  const issued = meetings.issueCheckinWindow(m, t0);
+  assert.equal(issued.active, true);
+  assert.equal(issued.expired, false);
+  assert.equal(issued.validMinutes, 15);
+  assert.ok(issued.token.startsWith('w.'));
+  assert.match(issued.code, /^\d{4}$/);
+  assert.equal(issued.expiresAt, t0 + 15 * 60 * 1000);
 
-test('固定码令牌可长期有效，重置 qrSecret 后立即失效', () => {
-  const m = { id: 'm_fix', qrMode: 'static', qrRefreshSeconds: 60, qrSecret: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' };
-  const issued = meetings.createCheckinToken(m, Date.now());
-  assert.ok(issued.token.startsWith('s.'));
-  assert.equal(meetings.verifyCheckinToken(m, issued.token, Date.now() + 86400000).ok, true);
-  const rotated = { ...m, qrSecret: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' };
-  assert.equal(meetings.verifyCheckinToken(rotated, issued.token, Date.now()).ok, false);
+  // 14 分 59 秒内二维码与 4 位验证码均有效
+  assert.equal(meetings.verifyCheckinToken(m, issued.token, t0 + 14 * 60 * 1000 + 59000).ok, true);
+  assert.equal(meetings.verifyCheckinCode(m, issued.code, t0 + 14 * 60 * 1000 + 59000).ok, true);
+  // 允许输入带空格的 4 位码
+  assert.equal(meetings.verifyCheckinCode(m, `${issued.code.slice(0, 2)} ${issued.code.slice(2)}`, t0 + 1000).ok, true);
+
+  // 满 15 分钟整：二维码与验证码同时失效（无自动续期）
+  const expiredQr = meetings.verifyCheckinToken(m, issued.token, t0 + 15 * 60 * 1000);
+  assert.equal(expiredQr.ok, false);
+  assert.equal(expiredQr.reason, 'expired_token');
+  const expiredCode = meetings.verifyCheckinCode(m, issued.code, t0 + 15 * 60 * 1000);
+  assert.equal(expiredCode.ok, false);
+  assert.equal(expiredCode.reason, 'expired_code');
+  const afterExpire = meetings.createCheckinToken(m, t0 + 15 * 60 * 1000);
+  assert.equal(afterExpire.active, false);
+  assert.equal(afterExpire.expired, true);
+  assert.equal(afterExpire.token, '');
+  assert.equal(afterExpire.code, '');
+
+  // 篡改签名、跨会议令牌、错误验证码全部拦截
+  assert.equal(meetings.verifyCheckinToken(m, issued.token.slice(0, -1) + (issued.token.endsWith('0') ? '1' : '0'), t0 + 1000).ok, false);
+  assert.equal(meetings.verifyCheckinToken({ ...m, id: 'm_other' }, issued.token, t0 + 1000).ok, false);
+  const wrongCode = issued.code === '0000' ? '9999' : '0000';
+  assert.equal(meetings.verifyCheckinCode(m, wrongCode, t0 + 1000).reason, 'invalid_code');
+  assert.equal(meetings.verifyCheckinCode(m, '12', t0 + 1000).reason, 'invalid_code');
+  assert.equal(meetings.verifyCheckinCode(m, '', t0 + 1000).reason, 'missing_code');
+
+  // 主持人手动刷新后：旧码立刻作废，生成新 4 位码与新 15 分钟窗口
+  const t1 = t0 + 16 * 60 * 1000;
+  const renewed = meetings.issueCheckinWindow(m, t1);
+  assert.equal(renewed.active, true);
+  assert.notEqual(renewed.token, issued.token);
+  assert.notEqual(renewed.code, issued.code);
+  assert.equal(meetings.verifyCheckinToken(m, issued.token, t1 + 1000).ok, false);
+  assert.equal(meetings.verifyCheckinCode(m, issued.code, t1 + 1000).ok, false);
+  assert.equal(meetings.verifyCheckinToken(m, renewed.token, t1 + 1000).ok, true);
+  assert.equal(meetings.verifyCheckinCode(m, renewed.code, t1 + 1000).ok, true);
 });
 
 test('resolveCheckinStatus 按北京时间与宽限分钟准确判定准时与迟到', () => {
@@ -103,8 +139,8 @@ test('computeMeetingStats 与 buildCheckinCsv 准确计算统计与防 CSV 注�
     endTime: '15:00',
     expectedUserIds: ['u_1', 'u_2', 'u_3'],
     checkins: [
-      { id: 'c_1', userId: 'u_1', wecomUserId: 'zhangsan', name: '张三', kind: 'expected', status: 'ontime', method: 'qr', checkedAt: Date.parse('2026-12-07T13:58:00+08:00'), note: '' },
-      { id: 'c_2', userId: 'u_2', wecomUserId: 'lisi', name: '李四', kind: 'expected', status: 'late', method: 'qr', checkedAt: Date.parse('2026-12-07T14:15:00+08:00'), note: '=cmd|calc' },
+      { id: 'c_1', userId: 'u_1', wecomUserId: 'zhangsan', name: '张三', kind: 'expected', status: 'ontime', method: 'auto', checkedAt: Date.parse('2026-12-07T13:58:00+08:00'), note: '' },
+      { id: 'c_2', userId: 'u_2', wecomUserId: 'lisi', name: '李四', kind: 'expected', status: 'late', method: 'code', checkedAt: Date.parse('2026-12-07T14:15:00+08:00'), note: '=cmd|calc' },
       { id: 'c_3', userId: '', wecomUserId: '', name: '外部顾问', kind: 'guest', status: 'manual', method: 'manual', checkedAt: Date.parse('2026-12-07T14:00:00+08:00'), operatorName: '管理员', note: '' }
     ],
     minutes: { content: '决议一：上线签到系统', attachments: [] }
@@ -123,13 +159,37 @@ test('computeMeetingStats 与 buildCheckinCsv 准确计算统计与防 CSV 注�
   assert.ok(csv.startsWith('\uFEFF'));
   assert.ok(csv.includes('王五'));
   assert.ok(csv.includes('未到'));
+  assert.ok(csv.includes('验证码签到'));
+  assert.ok(csv.includes('发起人自动签到'));
   assert.ok(csv.includes("'=cmd|calc"));
+
+  const csvEn = meetings.buildCheckinCsv(m, users, 'en');
+  assert.ok(csvEn.includes('Code Check-in'));
+  assert.ok(csvEn.includes('Organizer Auto'));
 });
 
-test('sanitizeMeeting 与 sanitizeUser 严格脱敏 qrSecret 和 passwordHash', () => {
-  const m = { id: 'm_1', title: 'T', date: '2026-12-07', startTime: '09:00', endTime: '10:00', organizerId: 'u_1', recorderIds: ['u_rec'], qrSecret: 'secret1234567890', checkins: [] };
+test('sanitizeMeeting 与 sanitizeUser 严格脱敏 qrSecret、checkinCode 和 passwordHash', () => {
+  const m = {
+    id: 'm_1',
+    title: 'T',
+    date: '2026-12-07',
+    startTime: '09:00',
+    endTime: '10:00',
+    organizerId: 'u_1',
+    recorderIds: ['u_rec'],
+    checkinStatus: 'open',
+    checkinValidMinutes: 15,
+    qrSecret: 'secret1234567890',
+    checkinCode: '4829',
+    checkinWindowStartedAt: Date.now(),
+    checkinWindowExpiresAt: Date.now() + 900000,
+    checkins: []
+  };
   const s = meetings.sanitizeMeeting(m, { id: 'u_2', role: 'member' }, []);
   assert.equal(s.qrSecret, undefined);
+  assert.equal(s.checkinCode, undefined);
+  assert.equal(s.checkinWindow.active, true);
+  assert.equal(s.checkinWindow.validMinutes, 15);
   assert.equal(s.canManage, false);
   assert.equal(s.canManageMinutes, false);
   const sRec = meetings.sanitizeMeeting(m, { id: 'u_rec', role: 'member' }, []);
@@ -297,17 +357,19 @@ test('getPreStartReminderDueInfo 准确判定会前 5 分钟窗口、去重与�
   assert.equal(dueNew.scheduleKey, '2026-12-08 15:00');
 });
 
-test('buildMeetingInviteCard 与 buildPreStartReminderCard 生成安全且区分的企微文案', () => {
+test('全站企微双语模板卡片：新会议通知、会前提醒、手动催签、纪要归档均符合企微规范且不泄露验证码', () => {
   const m = {
     id: 'm_9',
-    title: '研发<评审>&复盘',
+    title: '研发评审与架构复盘',
     date: '2026-12-08',
     startTime: '14:00',
     endTime: '15:00',
-    location: '3楼<大>会议室',
+    location: '3楼大会议室',
     hostName: '叶总',
     agenda: '讨论 A&B 架构方案',
-    remindBeforeMinutes: 5
+    checkinCode: '7391',
+    remindBeforeMinutes: 5,
+    minutes: { content: '决议：本周上线双语验证码签到', attachments: [{ id: 'f1' }] }
   };
 
   const normalInvite = meetings.buildMeetingInviteCard(m, {
@@ -315,29 +377,47 @@ test('buildMeetingInviteCard 与 buildPreStartReminderCard 生成安全且区分
     organizerName: '张三',
     nowMs: Date.parse('2026-12-08T13:00:00+08:00')
   });
-  assert.equal(normalInvite.title, '新会议通知：研发<评审>&复盘');
-  assert.equal(normalInvite.url, 'https://sign.example.com/?meeting=m_9');
-  assert.ok(normalInvite.buttonText.length <= 4);
-  assert.ok(normalInvite.description.includes('3楼&lt;大&gt;会议室'));
-  assert.ok(normalInvite.description.includes('A&amp;B'));
-  assert.ok(normalInvite.description.includes('发起人：张三'));
-  assert.ok(normalInvite.description.includes('主持人：叶总'));
+  assert.equal(normalInvite.card_type, 'text_notice');
+  assert.ok(normalInvite.main_title.title.includes('新会议通知'));
+  assert.ok(normalInvite.main_title.title.includes('Meeting Notice'));
+  assert.equal(normalInvite.main_title.desc, '研发评审与架构复盘');
+  assert.equal(normalInvite.card_action.url, 'https://sign.example.com/checkin?id=m_9&mode=code');
+  assert.equal(normalInvite.jump_list.length, 2);
+  assert.equal(normalInvite.jump_list[0].url, 'https://sign.example.com/checkin?id=m_9&mode=code');
+  assert.equal(normalInvite.jump_list[1].url, 'https://sign.example.com/?meeting=m_9');
+  assert.ok(normalInvite.sub_title_text.includes('验证码') && normalInvite.sub_title_text.includes('code'));
+  assert.ok(normalInvite.horizontal_content_list.length <= 6);
+  assert.ok(!JSON.stringify(normalInvite).includes('7391'), 'card must never leak verification code');
 
   const imminentInvite = meetings.buildMeetingInviteCard(m, {
     baseUrl: 'https://sign.example.com',
     organizerName: '张三',
     nowMs: Date.parse('2026-12-08T13:57:00+08:00')
   });
-  assert.ok(imminentInvite.description.includes('3 分钟后开始'));
+  assert.ok(imminentInvite.sub_title_text.includes('3 分钟后开始'));
+  assert.ok(imminentInvite.sub_title_text.includes('Starts in 3 min'));
 
   const preStart = meetings.buildPreStartReminderCard(m, {
     baseUrl: 'https://sign.example.com',
     remainMinutes: 5
   });
-  assert.equal(preStart.title, '会议即将开始：研发<评审>&复盘');
-  assert.ok(preStart.description.includes('距离会议开始还有 5 分钟'));
-  assert.ok(preStart.buttonText.length <= 4);
-  assert.notEqual(preStart.title, normalInvite.title);
+  assert.equal(preStart.card_type, 'text_notice');
+  assert.ok(preStart.main_title.title.includes('会议即将开始') && preStart.main_title.title.includes('Starting Soon'));
+  assert.equal(preStart.card_action.url, 'https://sign.example.com/checkin?id=m_9&mode=code');
+  assert.ok(preStart.sub_title_text.includes('5 分钟') && preStart.sub_title_text.includes('Starts in 5 min'));
+  assert.ok(!JSON.stringify(preStart).includes('7391'));
+
+  const remind = meetings.buildCheckinRemindCard(m, { baseUrl: 'https://sign.example.com' });
+  assert.equal(remind.card_type, 'text_notice');
+  assert.ok(remind.main_title.title.includes('会议签到提醒') && remind.main_title.title.includes('Check-in Reminder'));
+  assert.equal(remind.card_action.url, 'https://sign.example.com/checkin?id=m_9&mode=code');
+  assert.ok(!JSON.stringify(remind).includes('7391'));
+
+  const minutesCard = meetings.buildMinutesArchivedCard(m, { baseUrl: 'https://sign.example.com' });
+  assert.equal(minutesCard.card_type, 'text_notice');
+  assert.ok(minutesCard.main_title.title.includes('会议纪要归档') && minutesCard.main_title.title.includes('Minutes Ready'));
+  assert.equal(minutesCard.card_action.url, 'https://sign.example.com/?meeting=m_9&view=minutes');
+  assert.ok(minutesCard.horizontal_content_list.some((r) => r.value.includes('1 份附件')));
 });
 
 test('培训会议字段校验、权限边界与目标受众兜底逻辑', () => {
@@ -516,17 +596,18 @@ test('培训反馈评分默认满分、匿名脱敏、定时触发判定、企�
   assert.ok(due24);
   assert.equal(due24.trigger, 'timeout_24h');
 
-  // 卡片文案与匿名脱敏校验
+  // 卡片文案与匿名脱敏校验（双语模板卡片）
   const invCard = meetings.buildTrainingFeedbackInviteCard(m, { baseUrl: 'https://sign.example.com' });
-  assert.ok(invCard.url.endsWith('/feedback?id=m_tr2'));
-  assert.ok(invCard.buttonText.length <= 4);
-  assert.ok(invCard.description.includes('匿名反馈'));
-  assert.ok(!invCard.description.includes('默认 5 星'));
+  assert.equal(invCard.card_type, 'text_notice');
+  assert.ok(invCard.main_title.title.includes('培训反馈邀请') && invCard.main_title.title.includes('Training Feedback'));
+  assert.ok(invCard.card_action.url.endsWith('/feedback?id=m_tr2'));
+  assert.ok(invCard.horizontal_content_list.some((r) => r.value.includes('匿名反馈')));
 
   const sumCard = meetings.buildTrainingFeedbackSummaryCard(m, viewOwner.feedbackSummary, { baseUrl: 'https://sign.example.com', trigger: 'timeout_24h' });
-  assert.ok(sumCard.url.endsWith('/?meeting=m_tr2&view=feedback'));
-  assert.ok(sumCard.buttonText.length <= 4);
-  assert.ok(!sumCard.description.includes('张三'), 'anonymous summary card must not leak submitter name');
+  assert.equal(sumCard.card_type, 'text_notice');
+  assert.ok(sumCard.main_title.title.includes('培训反馈汇总') && sumCard.main_title.title.includes('Feedback Summary'));
+  assert.ok(sumCard.card_action.url.endsWith('/?meeting=m_tr2&view=feedback'));
+  assert.ok(!JSON.stringify(sumCard).includes('张三'), 'anonymous summary card must not leak submitter name');
 
   // CSV 导出：默认匿名脱敏、单项评分且防公式注入；仅管理员 reveal 时带实名
   const anonCsv = meetings.buildFeedbackCsv(m, users, 'zh', { includeIdentity: false });
@@ -538,4 +619,28 @@ test('培训反馈评分默认满分、匿名脱敏、定时触发判定、企�
 
   const revealCsv = meetings.buildFeedbackCsv(m, users, 'zh', { includeIdentity: true });
   assert.ok(revealCsv.includes('张三'));
+});
+
+test('开放签到不计临时参会，限制名单时不提醒无资格的纪要负责人', () => {
+  const m = { expectedUserIds: [], recorderIds: ['b'], checkins: [{ userId: 'a', kind: 'expected', status: 'ontime' }] };
+  assert.equal(meetings.computeMeetingStats(m).walkInCount, 0);
+  m.expectedUserIds = ['a'];
+  m.allowWalkIn = false;
+  const users = [{id: 'a', wecomUserId: 'A'}, {id: 'b', wecomUserId: 'B'}];
+  assert.deepEqual(meetings.collectMeetingNotifyTargets(m, users, { excludeCheckedOrLeave: true }), []);
+});
+
+test('旧版会议等待手动开启，当前轮次保留锁定且不向前端返回', () => {
+  const old = { id: 'm', title: 'review', date: '2027-01-01', checkinStatus: 'open', checkins: [] };
+  const current = { ...old, id: 'n', checkinValidMinutes: 15 };
+  meetings.issueCheckinWindow(current);
+  current.codeAttempts = { a: { fails: 5, lockedUntil: Date.now() + 60000 } };
+  const [legacy, active] = meetings.normalizeStore({ meetings: [old, current] }).meetings;
+  assert.equal(legacy.checkinStatus, 'pending');
+  assert.equal(meetings.createCheckinToken(legacy).active, false);
+  assert.equal(meetings.createCheckinToken(active).token, meetings.createCheckinToken(current).token);
+  assert.deepEqual(active.codeAttempts, current.codeAttempts);
+  assert.equal(meetings.sanitizeMeeting(active, { id: 'a' }, []).codeAttempts, undefined);
+  meetings.issueCheckinWindow(active);
+  assert.equal(Object.keys(active.codeAttempts).length, 0);
 });

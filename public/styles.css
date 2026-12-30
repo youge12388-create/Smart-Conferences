@@ -2388,3 +2388,266 @@ html[data-theme="ivory-violet"] .checkin-meta .meta-item .ico { color: #DDD6FE; 
 #tab-audit .table td:nth-child(5) {
   min-width: 180px;
 }
+
+/* ============================================================
+   限时签到码弹窗 + 4 位验证码组件 + 大屏/移动端输码样式
+   ============================================================ */
+.qr-created-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 13px;
+  border-radius: var(--radius-sm);
+  background: var(--ok-soft);
+  border: 1px solid var(--ok-border);
+  color: var(--ok);
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 14px;
+}
+
+.qr-modal-state-box {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 28px 20px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.qr-modal-state-box.warn {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+}
+.qr-modal-state-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
+  color: var(--primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.qr-modal-state-box.warn .qr-modal-state-icon {
+  background: var(--surface);
+  border-color: var(--amber-border);
+  color: var(--amber);
+}
+.qr-modal-state-box h4 {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--ink);
+  margin: 0;
+}
+.qr-modal-state-box p {
+  font-size: 13.5px;
+  color: var(--ink-2);
+  line-height: 1.6;
+  max-width: 380px;
+  margin: 0 0 6px;
+}
+
+.qr-modal-grid {
+  display: grid;
+  grid-template-columns: minmax(200px, 232px) minmax(0, 1fr);
+  gap: 18px;
+  align-items: center;
+}
+.qr-modal-qr-wrap {
+  background: #FFFFFF;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px;
+  aspect-ratio: 1 / 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.qr-modal-qr-wrap svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.qr-modal-code-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.qr-modal-code-label {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: .04em;
+  color: var(--ink-3);
+  text-transform: uppercase;
+}
+.code-tiles {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.code-tile {
+  flex: 1;
+  min-width: 44px;
+  height: 58px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1.5px solid var(--primary-border);
+  color: var(--primary);
+  font-family: var(--mono);
+  font-size: 28px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+  box-shadow: var(--shadow-xs);
+}
+.code-tiles.expired .code-tile {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--ink-3);
+  opacity: .55;
+}
+.qr-modal-countdown {
+  margin-top: 2px;
+}
+.qr-modal-countdown-text {
+  margin-top: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+}
+.qr-modal-code-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 大屏二维码下方 4 位验证码面板 & 失效遮罩 */
+.screen-code-card {
+  width: 100%;
+  max-width: 298px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 14px 12px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+}
+.screen-code-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  color: var(--ink-3);
+  text-transform: uppercase;
+}
+.screen-code-tiles {
+  width: 100%;
+  justify-content: center;
+  gap: 8px;
+}
+.screen-code-tiles .code-tile {
+  height: 52px;
+  font-size: 28px;
+  background: #FFFFFF;
+}
+.screen-stage-overlay {
+  position: absolute;
+  inset: 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, .92);
+  backdrop-filter: blur(4px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 18px;
+  text-align: center;
+  z-index: 3;
+}
+.screen-stage-overlay p {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.5;
+  margin: 0;
+}
+
+/* 4 位验证码输入框（手机落地页 & 网页端弹窗共用） */
+.code-input-wrap {
+  display: flex;
+  justify-content: center;
+}
+.code-input {
+  width: 100%;
+  max-width: 250px;
+  height: 58px;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: .42em;
+  padding-left: .42em;
+  border-radius: 12px;
+  border: 2px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--ink);
+  outline: none;
+  transition: border-color .15s ease, box-shadow .15s ease, background .15s ease;
+}
+.code-input::placeholder {
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: .04em;
+  color: var(--ink-3);
+}
+.code-input:focus {
+  border-color: var(--primary);
+  background: var(--surface);
+  box-shadow: 0 0 0 4px var(--focus-ring);
+}
+.code-input.shake {
+  border-color: var(--danger);
+  animation: codeShake .32s ease;
+}
+@keyframes codeShake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-6px); }
+  50% { transform: translateX(6px); }
+  75% { transform: translateX(-4px); }
+}
+
+.checkin-countdown-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 auto 12px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  width: 100%;
+}
+
+@media (max-width: 600px) {
+  .qr-modal-grid {
+    grid-template-columns: 1fr;
+  }
+  .qr-modal-qr-wrap {
+    max-width: 220px;
+    margin: 0 auto;
+  }
+}

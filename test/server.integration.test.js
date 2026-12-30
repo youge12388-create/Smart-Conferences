@@ -102,7 +102,7 @@ test('静态页面、健康检查与未登录边界', async () => {
   assert.equal(sse.status, 401);
 });
 
-test('完整业务闭环：全员建会、权限边界、动态二维码防代签、扫码签到、补签、纪要正文与附件、导出CSV', async () => {
+test('完整业务闭环：全员建会（发起人自动签到）、15分钟双码签到、输错锁定、权限边界、补签、纪要与CSV', async () => {
   const admin = await loginAs('管理员');
   assert.equal(admin.user.passwordHash, undefined, 'passwordHash must never be exposed');
 
@@ -121,7 +121,7 @@ test('完整业务闭环：全员建会、权限边界、动态二维码防代�
   const bob = await loginAs('Bob');
   const carol = await loginAs('Carol');
 
-  // 1. 普通成员 Alice 发起会议，指定 Bob 为纪要负责人，应到人员为 [Alice, Bob, Carol]
+  // 1. 普通成员 Alice 发起会议（默认状态为 pending 未开启、默认有效 15 分钟、发起人自动记为准时已签到）
   const createRes = await api('POST', '/api/meetings', {
     cookie: alice.cookie,
     body: {
@@ -133,17 +133,31 @@ test('完整业务闭环：全员建会、权限边界、动态二维码防代�
       hostName: '叶总',
       expectedUserIds: [aliceId, bobId, carolId],
       recorderIds: [bobId],
-      qrMode: 'dynamic',
-      qrRefreshSeconds: 60,
-      lateGraceMinutes: 10,
-      checkinStatus: 'open'
+      lateGraceMinutes: 10
     }
   });
   assert.equal(createRes.status, 200, createRes.text);
   const meetingId = createRes.json.meeting.id;
+  assert.equal(createRes.json.meeting.checkinStatus, 'pending');
+  assert.equal(createRes.json.meeting.checkinValidMinutes, 15);
   assert.equal(createRes.json.meeting.canManage, true);
   assert.equal(createRes.json.meeting.canManageMinutes, true);
   assert.equal(createRes.json.meeting.qrSecret, undefined);
+  assert.equal(createRes.json.meeting.checkinCode, undefined);
+  // 发起人 Alice 已自动签到
+  assert.equal(createRes.json.meeting.stats.presentCount, 1);
+  assert.equal(createRes.json.meeting.myCheckin.status, 'ontime');
+  assert.equal(createRes.json.meeting.myCheckin.method, 'auto');
+
+  // 未开启状态下查询 /qr 不应自动开启计时，且参会人无法签到
+  const pendingQr = await api('GET', `/api/meetings/${meetingId}/qr`, { cookie: alice.cookie });
+  assert.equal(pendingQr.status, 200);
+  assert.equal(pendingQr.json.active, false);
+  assert.equal(pendingQr.json.code, '');
+  assert.equal(pendingQr.json.svg, '');
+  const pendingCodeTry = await api('POST', `/api/checkin/${meetingId}`, { cookie: carol.cookie, body: { code: '1234', method: 'code' } });
+  assert.equal(pendingCodeTry.status, 400);
+  assert.equal(pendingCodeTry.json.code, 'checkin_pending');
 
   // 2. 权限边界校验：普通参会人 Carol 无权打开投屏码、无权改会议、无权传纪要
   assert.equal((await api('GET', `/api/meetings/${meetingId}/qr`, { cookie: carol.cookie })).status, 403);
@@ -155,9 +169,10 @@ test('完整业务闭环：全员建会、权限边界、动态二维码防代�
   assert.equal(bobDetail.status, 200);
   assert.equal(bobDetail.json.meeting.canManage, false);
   assert.equal(bobDetail.json.meeting.canManageMinutes, true);
+  assert.equal(bobDetail.json.meeting.checkinCode, undefined);
   assert.equal((await api('PATCH', `/api/meetings/${meetingId}`, { cookie: bob.cookie, body: { title: '纪要人尝试改名' } })).status, 403);
   assert.equal((await api('DELETE', `/api/meetings/${meetingId}`, { cookie: bob.cookie })).status, 403);
-  assert.equal((await api('PATCH', `/api/meetings/${meetingId}/status`, { cookie: bob.cookie, body: { checkinStatus: 'paused' } })).status, 403);
+  assert.equal((await api('PATCH', `/api/meetings/${meetingId}/status`, { cookie: bob.cookie, body: { checkinStatus: 'open' } })).status, 403);
   assert.equal((await api('GET', `/api/meetings/${meetingId}/qr`, { cookie: bob.cookie })).status, 403);
   assert.equal((await api('POST', `/api/meetings/${meetingId}/qr/rotate`, { cookie: bob.cookie })).status, 403);
   assert.equal((await api('POST', `/api/meetings/${meetingId}/checkins/manual`, { cookie: bob.cookie, body: { userId: aliceId, status: 'manual' } })).status, 403);
@@ -165,21 +180,26 @@ test('完整业务闭环：全员建会、权限边界、动态二维码防代�
   // 纪要归档通知允许纪要人通过权限校验（未配置企微时返回 400 而非 403）
   assert.equal((await api('POST', `/api/meetings/${meetingId}/notify`, { cookie: bob.cookie, body: { kind: 'minutes' } })).status, 400);
 
-  // 3. 发起人 Alice 有权拉取二维码 SVG 与动态 token
-  const qrRes = await api('GET', `/api/meetings/${meetingId}/qr`, { cookie: alice.cookie });
-  assert.equal(qrRes.status, 200, qrRes.text);
-  assert.ok(qrRes.json.svg.includes('<svg '));
-  assert.ok(qrRes.json.token.startsWith('d.'));
-  const validToken = qrRes.json.token;
+  // 3. 发起人 Alice 开启 15 分钟签到，生成二维码 SVG、限时 token 与 4 位数字验证码
+  const openRes = await api('PATCH', `/api/meetings/${meetingId}/status`, { cookie: alice.cookie, body: { checkinStatus: 'open' } });
+  assert.equal(openRes.status, 200, openRes.text);
+  assert.equal(openRes.json.qr.active, true);
+  assert.ok(openRes.json.qr.svg.includes('<svg '));
+  assert.ok(openRes.json.qr.token.startsWith('w.'));
+  assert.match(openRes.json.qr.code, /^\d{4}$/);
+  assert.ok(openRes.json.qr.codeUrl.includes(`/checkin?id=${meetingId}&mode=code`));
+  const validToken = openRes.json.qr.token;
+  const validCode = openRes.json.qr.code;
 
-  // 4. 扫码落地页：未登录仅返回基础抬头，不泄露参会名单
+  // 4. 扫码/输码落地页：未登录仅返回基础抬头，不泄露参会名单或验证码
   const pubInfo = await api('GET', `/api/checkin/${meetingId}/info?t=${encodeURIComponent(validToken)}`);
   assert.equal(pubInfo.status, 200);
   assert.equal(pubInfo.json.authenticated, false);
   assert.equal(pubInfo.json.meeting.title, '产品周例会');
+  assert.ok(!pubInfo.text.includes(validCode), 'public info must never leak verification code');
 
   // 5. 伪造/缺失 token 签到必须被拦截
-  const badCheckin = await api('POST', `/api/checkin/${meetingId}`, { cookie: carol.cookie, body: { token: 'd.1.deadbeef0000' } });
+  const badCheckin = await api('POST', `/api/checkin/${meetingId}`, { cookie: carol.cookie, body: { token: 'w.1.deadbeef0000' } });
   assert.equal(badCheckin.status, 400);
 
   // 6. Carol 扫码正常签到 + 幂等重复签到
@@ -195,17 +215,41 @@ test('完整业务闭环：全员建会、权限边界、动态二维码防代�
   const carolDup = await api('POST', `/api/checkin/${meetingId}`, { cookie: carol.cookie, body: { token: validToken } });
   assert.equal(carolDup.status, 200);
   assert.equal(carolDup.json.alreadyCheckedIn, true);
-  assert.equal(carolDup.json.stats.presentCount, 1);
+  assert.equal(carolDup.json.stats.presentCount, 2); // Alice(auto) + Carol(qr)
 
-  // 7. 发起人 Alice 重置二维码后，旧 token 立刻失效，新 token 正常生效
+  // 6.5 Bob 通过企微卡片输码落地页查信息 + 连续输错 5 次防猜码锁定
+  const bobCodeInfo = await api('GET', `/api/checkin/${meetingId}/info?mode=code`, { cookie: bob.cookie });
+  assert.equal(bobCodeInfo.status, 200);
+  assert.equal(bobCodeInfo.json.mode, 'code');
+  assert.equal(bobCodeInfo.json.canCheckin, true);
+  const wrongCode = validCode === '0000' ? '9999' : '0000';
+  for (let i = 1; i <= 4; i += 1) {
+    const r = await api('POST', `/api/checkin/${meetingId}`, { cookie: bob.cookie, body: { code: wrongCode, method: 'code' } });
+    assert.equal(r.status, 400);
+    assert.equal(r.json.code, 'invalid_code');
+    assert.equal(r.json.attemptsRemaining, 5 - i);
+  }
+  const lockedTry = await api('POST', `/api/checkin/${meetingId}`, { cookie: bob.cookie, body: { code: wrongCode, method: 'code' } });
+  assert.equal(lockedTry.status, 429);
+  assert.equal(lockedTry.json.code, 'code_locked');
+  assert.ok(lockedTry.json.retryAfterSeconds > 0);
+  // 锁定期间即使填对当前轮次旧码也被拦截
+  const lockedEvenCorrect = await api('POST', `/api/checkin/${meetingId}`, { cookie: bob.cookie, body: { code: validCode, method: 'code' } });
+  assert.equal(lockedEvenCorrect.status, 429);
+
+  // 7. 发起人 Alice 刷新新码（续 15 分钟）：旧二维码和旧验证码立即失效，新轮次解除旧轮次锁定，Bob 用新 4 位验证码成功签到
   const rotateRes = await api('POST', `/api/meetings/${meetingId}/qr/rotate`, { cookie: alice.cookie });
   assert.equal(rotateRes.status, 200);
   assert.notEqual(rotateRes.json.token, validToken);
-  const oldTokenTry = await api('POST', `/api/checkin/${meetingId}`, { cookie: alice.cookie, body: { token: validToken } });
+  assert.notEqual(rotateRes.json.code, validCode);
+  const oldTokenTry = await api('POST', `/api/checkin/${meetingId}`, { cookie: bob.cookie, body: { token: validToken } });
   assert.equal(oldTokenTry.status, 400);
-  const aliceSign = await api('POST', `/api/checkin/${meetingId}`, { cookie: alice.cookie, body: { token: rotateRes.json.token } });
-  assert.equal(aliceSign.status, 200);
-  assert.equal(aliceSign.json.stats.presentCount, 2);
+  const oldCodeTry = await api('POST', `/api/checkin/${meetingId}`, { cookie: bob.cookie, body: { code: validCode, method: 'code' } });
+  assert.equal(oldCodeTry.status, 400);
+  const bobCodeSign = await api('POST', `/api/checkin/${meetingId}`, { cookie: bob.cookie, body: { code: rotateRes.json.code, method: 'code' } });
+  assert.equal(bobCodeSign.status, 200, bobCodeSign.text);
+  assert.equal(bobCodeSign.json.record.method, 'code');
+  assert.equal(bobCodeSign.json.stats.presentCount, 3); // Alice(auto) + Carol(qr) + Bob(code)
 
   // 8. 人工补签/请假/外部嘉宾登记与撤销
   const leaveRes = await api('POST', `/api/meetings/${meetingId}/checkins/manual`, {
@@ -225,12 +269,15 @@ test('完整业务闭环：全员建会、权限边界、动态二维码防代�
   // 纪要负责人 Bob 无权撤销签到记录
   assert.equal((await api('DELETE', `/api/meetings/${meetingId}/checkins/${guestRes.json.record.id}`, { cookie: bob.cookie })).status, 403);
 
-  // 9. 截止签到后阻止扫码
+  // 9. 截止签到后阻止扫码和输码签到
   const closeRes = await api('PATCH', `/api/meetings/${meetingId}/status`, { cookie: alice.cookie, body: { checkinStatus: 'closed' } });
   assert.equal(closeRes.status, 200);
   const adminClosedTry = await api('POST', `/api/checkin/${meetingId}`, { cookie: admin.cookie, body: { token: rotateRes.json.token } });
   assert.equal(adminClosedTry.status, 400);
   assert.equal(adminClosedTry.json.code, 'checkin_closed');
+  const adminClosedCode = await api('POST', `/api/checkin/${meetingId}`, { cookie: admin.cookie, body: { code: rotateRes.json.code, method: 'code' } });
+  assert.equal(adminClosedCode.status, 400);
+  assert.equal(adminClosedCode.json.code, 'checkin_closed');
 
   // 10. 会议纪要：Bob（纪要负责人）粘贴正文 + 上传附件 + 拦截危险扩展名 + 下载与安全预览
   const minTextRes = await api('PUT', `/api/meetings/${meetingId}/minutes`, {
@@ -273,6 +320,7 @@ test('完整业务闭环：全员建会、权限边界、动态二维码防代�
   assert.equal(csvRes.status, 200);
   assert.ok(csvRes.text.includes('产品周例会'));
   assert.ok(csvRes.text.includes('王五'));
+  assert.ok(csvRes.text.includes('发起人自动签到'));
   assert.ok(csvRes.text.includes('外部顾问陈先生'));
 
   // 12. 删除会议应连同磁盘附件目录一起清理
@@ -282,7 +330,7 @@ test('完整业务闭环：全员建会、权限边界、动态二维码防代�
   assert.equal(delRes.status, 200);
   assert.equal(fs.existsSync(path.join(tempDir, 'data', 'uploads', meetingId)), false);
 
-  // 13. 企微同步接口权限边界与自动同步间隔设置
+  // 13. 企微同步接口权限边界与系统设置（默认有效分钟数 + 主题）
   const nonAdminSync = await api('POST', '/api/wecom/sync-members', { cookie: alice.cookie, body: {} });
   assert.equal(nonAdminSync.status, 403);
   const adminSyncUnconfigured = await api('POST', '/api/wecom/sync-members', { cookie: admin.cookie, body: {} });
@@ -290,10 +338,11 @@ test('完整业务闭环：全员建会、权限边界、动态二维码防代�
 
   const setRes = await api('PATCH', '/api/settings', {
     cookie: admin.cookie,
-    body: { wecomAutoSyncMinutes: 20, theme: 'alabaster-iris' }
+    body: { wecomAutoSyncMinutes: 20, defaultCheckinValidMinutes: 25, theme: 'alabaster-iris' }
   });
   assert.equal(setRes.status, 200);
   assert.equal(setRes.json.meta.wecomAutoSyncMinutes, 20);
+  assert.equal(setRes.json.meta.defaultCheckinValidMinutes, 25);
   assert.equal(setRes.json.meta.theme, 'alabaster-iris');
 
   // 非法主题应被忽略且保持原值
@@ -312,13 +361,14 @@ test('完整业务闭环：全员建会、权限边界、动态二维码防代�
   assert.equal(anonBoot.status, 200);
   assert.equal(anonBoot.json.meta.theme, 'alabaster-iris');
 
-  // 恢复默认暖纸深松绿
+  // 恢复默认暖纸深松绿与 15 分钟有效时长
   const restoreRes = await api('PATCH', '/api/settings', {
     cookie: admin.cookie,
-    body: { theme: 'warm-pine' }
+    body: { theme: 'warm-pine', defaultCheckinValidMinutes: 15 }
   });
   assert.equal(restoreRes.status, 200);
   assert.equal(restoreRes.json.meta.theme, 'warm-pine');
+  assert.equal(restoreRes.json.meta.defaultCheckinValidMinutes, 15);
 });
 
 test('企微通知闭环：建会立即通知、临近开会防连弹、会前5分钟自动提醒与改期重置', async () => {
@@ -387,6 +437,10 @@ test('企微通知闭环：建会立即通知、临近开会防连弹、会前5�
               return;
             }
             fs.appendFileSync(logPath, JSON.stringify({ at: Date.now(), body }) + '\\n', 'utf8');
+            if (body.template_card?.main_title?.desc === '受限会议' && body.touser.includes('wangwu')) {
+              queueMicrotask(() => cb(makeRes({ errcode: 0, invaliduser: 'wangwu' })));
+              return;
+            }
           }
           queueMicrotask(() => cb(makeRes({ errcode: 0, errmsg: 'ok' })));
         });
@@ -459,7 +513,7 @@ test('企微通知闭环：建会立即通知、临近开会防连弹、会前5�
       };
     };
 
-    // 1. 远期会议：发起并勾选通知，立即推送给应到人员+纪要人（去重、跳过未绑企微成员）
+    // 1. 远期会议：不传 notifyOnCreate 也默认自动推送双语模板卡片给应到人员+纪要人（去重、跳过未绑企微成员）
     const tomorrow = toBeijingParts(Date.now() + 24 * 3600 * 1000).date;
     const farRes = await mApi('POST', '/api/meetings', {
       cookie,
@@ -471,7 +525,6 @@ test('企微通知闭环：建会立即通知、临近开会防连弹、会前5�
         location: '一号会议室',
         expectedUserIds: [u1.id, uNoWecom.id],
         recorderIds: [u1.id, u2.id],
-        notifyOnCreate: true,
         remindBeforeMinutes: 5
       }
     });
@@ -482,9 +535,28 @@ test('企微通知闭环：建会立即通知、临近开会防连弹、会前5�
     let sent = readSent();
     assert.equal(sent.length, 1);
     assert.equal(sent[0].touser, 'zhangsan|lisi');
-    assert.equal(sent[0].msgtype, 'textcard');
-    assert.equal(sent[0].textcard.title, '新会议通知：季度复盘会');
-    assert.ok(sent[0].textcard.url.includes(farRes.json.meeting.id));
+    assert.equal(sent[0].msgtype, 'template_card');
+    assert.equal(sent[0].template_card.card_type, 'text_notice');
+    assert.ok(sent[0].template_card.main_title.title.includes('新会议通知'));
+    assert.ok(sent[0].template_card.main_title.title.includes('Meeting Notice'));
+    assert.equal(sent[0].template_card.main_title.desc, '季度复盘会');
+    assert.equal(sent[0].template_card.card_action.url, `https://sign.test.local/checkin?id=${farRes.json.meeting.id}&mode=code`);
+    assert.equal(sent[0].template_card.jump_list.length, 2);
+
+    // 1.5 应到人员留空时不打扰全员
+    const emptyAttendeesRes = await mApi('POST', '/api/meetings', {
+      cookie,
+      body: {
+        title: '留空名单会议',
+        date: tomorrow,
+        startTime: '15:00',
+        endTime: '16:00'
+      }
+    });
+    assert.equal(emptyAttendeesRes.status, 200);
+    assert.equal(emptyAttendeesRes.json.notifyResult.sent, false);
+    assert.equal(emptyAttendeesRes.json.notifyResult.skippedReason, 'no_targets');
+    assert.equal(readSent().length, 1);
 
     // 2. 无绑定企微目标时建会成功且跳过发送
     const noTargetRes = await mApi('POST', '/api/meetings', {
@@ -521,6 +593,26 @@ test('企微通知闭环：建会立即通知、临近开会防连弹、会前5�
     assert.equal(failNotifyRes.json.notifyResult.sent, false);
     assert.ok(failNotifyRes.json.notifyResult.error.includes('60020'));
 
+    // 3.5 手动提醒未到人员 + 推送纪要归档均发送双语模板卡片
+    const manualRemindRes = await mApi('POST', `/api/meetings/${farRes.json.meeting.id}/notify`, {
+      cookie,
+      body: { kind: 'remind' }
+    });
+    assert.equal(manualRemindRes.status, 200, manualRemindRes.text);
+    const remindSent = readSent().find((x) => x.template_card && x.template_card.main_title.title.includes('Check-in Reminder'));
+    assert.ok(remindSent);
+    assert.equal(remindSent.template_card.card_action.url, `https://sign.test.local/checkin?id=${farRes.json.meeting.id}&mode=code`);
+
+    await mApi('PUT', `/api/meetings/${farRes.json.meeting.id}/minutes`, { cookie, body: { content: '关键纪要要点' } });
+    const minPushRes = await mApi('POST', `/api/meetings/${farRes.json.meeting.id}/notify`, {
+      cookie,
+      body: { kind: 'minutes' }
+    });
+    assert.equal(minPushRes.status, 200, minPushRes.text);
+    const minSent = readSent().find((x) => x.template_card && x.template_card.main_title.title.includes('Minutes Ready'));
+    assert.ok(minSent);
+    assert.equal(minSent.template_card.card_action.url, `https://sign.test.local/?meeting=${farRes.json.meeting.id}&view=minutes`);
+
     // 4. 会前 5 分钟自动提醒：距离开始约 3 分钟、不勾建会通知，且 u1 提前签到 -> 后台只提醒未到的 u2/u3，且不重复发；改时间后可再次触发
     const nowBj = toBeijingParts(Date.now());
     if (nowBj.time < '23:50') {
@@ -555,13 +647,15 @@ test('企微通知闭环：建会立即通知、临近开会防连弹、会前5�
       let preMsg = null;
       for (let i = 0; i < 20; i += 1) {
         const list = readSent();
-        preMsg = list.find((item) => item.textcard && item.textcard.title === '会议即将开始：会前提醒测试会');
+        preMsg = list.find((item) => item.template_card && item.template_card.main_title.title.includes('Starting Soon') && item.template_card.main_title.desc === '会前提醒测试会');
         if (preMsg) break;
         await new Promise((resolve) => setTimeout(resolve, 150));
       }
       assert.ok(preMsg, 'expected automatic pre-start reminder to be sent');
       assert.equal(preMsg.touser, 'lisi|wangwu');
-      assert.ok(preMsg.textcard.description.includes('距离会议开始还有'));
+      assert.ok(preMsg.template_card.sub_title_text.includes('距离会议开始还有'));
+      assert.ok(preMsg.template_card.sub_title_text.includes('Starts in'));
+      assert.equal(preMsg.template_card.card_action.url, `https://sign.test.local/checkin?id=${preId}&mode=code`);
 
       // 多等几个轮询周期，确认不会重复发送
       const countAfterFirst = readSent().length;
@@ -608,7 +702,7 @@ test('企微通知闭环：建会立即通知、临近开会防连弹、会前5�
 
         let countRescheduled = 0;
         for (let i = 0; i < 20; i += 1) {
-          countRescheduled = readSent().filter((item) => item.textcard && item.textcard.title === '会议即将开始：会前提醒测试会').length;
+          countRescheduled = readSent().filter((item) => item.template_card && item.template_card.main_title.title.includes('Starting Soon') && item.template_card.main_title.desc === '会前提醒测试会').length;
           if (countRescheduled >= 2) break;
           await new Promise((resolve) => setTimeout(resolve, 150));
         }
@@ -621,6 +715,22 @@ test('企微通知闭环：建会立即通知、临近开会防连弹、会前5�
       assert.ok(actions.includes('wecom.notify.invite'));
       assert.ok(actions.includes('wecom.notify.prestart'));
     }
+
+    const restricted = await mApi('POST', '/api/meetings', {
+      cookie,
+      body: {
+        title: '受限会议', date: tomorrow, startTime: '09:00', endTime: '10:00',
+        expectedUserIds: [u1.id, u3.id], recorderIds: [u2.id], allowWalkIn: false
+      }
+    });
+    assert.equal(restricted.json.notifyResult.sentCount, 2);
+    assert.equal(restricted.json.notifyResult.failedCount, 1);
+    const invites = readSent().filter((item) => item.template_card.main_title.desc === '受限会议');
+    assert.equal(invites.length, 2);
+    assert.equal(invites[0].template_card.jump_list.length, 2);
+    assert.equal(invites[1].touser, 'lisi');
+    assert.equal(invites[1].template_card.jump_list.length, 1);
+    assert.ok(!JSON.stringify(invites[1]).includes('/checkin?'));
   } finally {
     if (mockChild && mockChild.exitCode === null) {
       mockChild.kill();
@@ -926,13 +1036,13 @@ test('培训反馈企微双向自动推送闭环：会后自动推参会人、�
 
     let inv1 = null;
     for (let i = 0; i < 20; i += 1) {
-      inv1 = readSent().find((x) => x.textcard && x.textcard.title === '培训反馈邀请：AI工具实战培训');
+      inv1 = readSent().find((x) => x.template_card && x.template_card.main_title.title.includes('Training Feedback') && x.template_card.main_title.desc === 'AI工具实战培训');
       if (inv1) break;
       await new Promise((resolve) => setTimeout(resolve, 150));
     }
     assert.ok(inv1, 'expected auto feedback invite card after training endTime');
     assert.equal(inv1.touser, 'wx_zs', 'should target checked-in attendee only');
-    assert.ok(inv1.textcard.url.includes(`/feedback?id=${tr1Id}`));
+    assert.ok(inv1.template_card.card_action.url.includes(`/feedback?id=${tr1Id}`));
 
     // u1 提交反馈 -> 目标人员(仅 u1)已全部交齐，立刻自动推送汇总卡给培训负责人 wx_hr
     const submit1 = await mApi('POST', `/api/feedback/${tr1Id}`, {
@@ -944,13 +1054,13 @@ test('培训反馈企微双向自动推送闭环：会后自动推参会人、�
     assert.equal(submit1.json.canEdit, false);
     assert.equal(submit1.json.editLockedReason, 'summary_sent');
 
-    const sum1 = readSent().find((x) => x.textcard && x.textcard.title === '培训反馈汇总：AI工具实战培训');
+    const sum1 = readSent().find((x) => x.template_card && x.template_card.main_title.title.includes('Feedback Summary') && x.template_card.main_title.desc === 'AI工具实战培训');
     assert.ok(sum1, 'expected immediate summary push when all targets submitted');
     assert.equal(sum1.touser, 'wx_hr');
-    assert.ok(sum1.textcard.description.includes('已全部收齐'));
-    assert.ok(sum1.textcard.description.includes('满意度 5★'));
-    assert.ok(sum1.textcard.description.includes('多讲实操案例'));
-    assert.ok(!sum1.textcard.description.includes('张三'), 'anonymous summary must not leak name');
+    assert.ok(sum1.template_card.sub_title_text.includes('已全部收齐'));
+    assert.ok(sum1.template_card.sub_title_text.includes('满意度 5★'));
+    assert.ok(JSON.stringify(sum1.template_card).includes('多讲实操案例'));
+    assert.ok(!JSON.stringify(sum1.template_card).includes('张三'), 'anonymous summary must not leak name');
 
     // 汇总推送后，u1 再尝试修改必须被锁
     const lockedEdit = await mApi('POST', `/api/feedback/${tr1Id}`, {
@@ -981,7 +1091,7 @@ test('培训反馈企微双向自动推送闭环：会后自动推参会人、�
 
     let inv2 = null;
     for (let i = 0; i < 20; i += 1) {
-      inv2 = readSent().find((x) => x.textcard && x.textcard.title === '培训反馈邀请：销售沟通技巧培训');
+      inv2 = readSent().find((x) => x.template_card && x.template_card.main_title.title.includes('Training Feedback') && x.template_card.main_title.desc === '销售沟通技巧培训');
       if (inv2) break;
       await new Promise((resolve) => setTimeout(resolve, 150));
     }
@@ -991,13 +1101,13 @@ test('培训反馈企微双向自动推送闭环：会后自动推参会人、�
     // 等待超时自动汇总（测试环境 1200ms）
     let sum2 = null;
     for (let i = 0; i < 25; i += 1) {
-      sum2 = readSent().find((x) => x.textcard && x.textcard.title === '培训反馈汇总：销售沟通技巧培训');
+      sum2 = readSent().find((x) => x.template_card && x.template_card.main_title.title.includes('Feedback Summary') && x.template_card.main_title.desc === '销售沟通技巧培训');
       if (sum2) break;
       await new Promise((resolve) => setTimeout(resolve, 150));
     }
     assert.ok(sum2, 'expected timeout auto-summary to training owner');
     assert.equal(sum2.touser, 'wx_hr');
-    assert.ok(sum2.textcard.description.includes('满24小时汇总'));
+    assert.ok(sum2.template_card.sub_title_text.includes('满24小时汇总'));
 
     // 超时发完汇总后，未交的 u1 仍可补填（不锁死）
     const lateSubmit = await mApi('POST', `/api/feedback/${tr2Id}`, {
@@ -1013,7 +1123,7 @@ test('培训反馈企微双向自动推送闭环：会后自动推参会人、�
     });
     assert.equal(remindRes.status, 200, remindRes.text);
     assert.equal(remindRes.json.sentCount, 1);
-    const remindCard = readSent().find((x) => x.textcard && x.textcard.title === '培训反馈催填：销售沟通技巧培训');
+    const remindCard = readSent().find((x) => x.template_card && x.template_card.main_title.title.includes('Feedback Reminder') && x.template_card.main_title.desc === '销售沟通技巧培训');
     assert.ok(remindCard);
     assert.equal(remindCard.touser, 'wx_ls');
 
@@ -1023,10 +1133,10 @@ test('培训反馈企微双向自动推送闭环：会后自动推参会人、�
       body: { kind: 'feedback_summary' }
     });
     assert.equal(repushRes.status, 200, repushRes.text);
-    const allSum2 = readSent().filter((x) => x.textcard && x.textcard.title === '培训反馈汇总：销售沟通技巧培训');
+    const allSum2 = readSent().filter((x) => x.template_card && x.template_card.main_title.title.includes('Feedback Summary') && x.template_card.main_title.desc === '销售沟通技巧培训');
     assert.equal(allSum2.length, 2);
-    assert.ok(allSum2[1].textcard.description.includes('已回收 1/2 份'));
-    assert.ok(allSum2[1].textcard.description.includes('张三：补交反馈'));
+    assert.ok(allSum2[1].template_card.sub_title_text.includes('已回收 1/2 份'));
+    assert.ok(JSON.stringify(allSum2[1].template_card).includes('张三：补交反馈'));
   } finally {
     if (mockChild && mockChild.exitCode === null) {
       mockChild.kill();
@@ -1036,5 +1146,28 @@ test('培训反馈企微双向自动推送闭环：会后自动推参会人、�
       ]);
     }
     fs.rmSync(mockDir, { recursive: true, force: true });
+  }
+});
+
+test('编辑有效时长只影响下一轮，当前双码和到期时间保持不变', async () => {
+  const { cookie } = await loginAs('管理员');
+  const body = { title: '时长测试', date: '2027-02-20', startTime: '09:00', endTime: '10:00', checkinStatus: 'open' };
+  const created = await api('POST', '/api/meetings', { cookie, body });
+  const url = '/api/meetings/' + created.json.meeting.id;
+  const first = (await api('GET', url + '/qr', { cookie })).json;
+  try {
+    const edit = await api('PATCH', url, { cookie, body: { ...body, checkinValidMinutes: 30 } });
+    assert.equal(edit.status, 200);
+    assert.equal(edit.json.meeting.checkinValidMinutes, 30);
+    assert.equal(edit.json.meeting.checkinWindow.validMinutes, first.validMinutes);
+    const current = (await api('GET', url + '/qr', { cookie })).json;
+    assert.equal(current.token, first.token);
+    assert.equal(current.code, first.code);
+    assert.equal(current.validMinutes, first.validMinutes);
+    const next = (await api('POST', url + '/qr/rotate', { cookie })).json;
+    assert.equal(next.validMinutes, 30);
+    assert.notEqual(next.code, first.code);
+  } finally {
+    await api('DELETE', url, { cookie });
   }
 });

@@ -146,6 +146,42 @@ test('sendTextMessage 空列表跳过、缺 agentId 报错、成功与失败', a
   await assert.rejects(() => wecom.sendTextMessage(['u1'], 'x'), /wecom send failed/);
 });
 
+test('sendTemplateCardMessage 发送文本通知型模板卡片、空列表跳过与报错处理', async () => {
+  wecom.setConfig({ corpId: 'c', secret: 's', publicBase: 'https://x.com' });
+  assert.deepEqual(await wecom.sendTemplateCardMessage([], { main_title: { title: 't' } }), { skipped: true });
+  await assert.rejects(() => wecom.sendTemplateCardMessage(['u1'], { main_title: { title: 't' } }), /agentId not configured/);
+
+  wecom.setConfig({ corpId: 'c', agentId: '1000002', secret: 's', publicBase: 'https://x.com' });
+  getResponses.push({ access_token: 'tok', expires_in: 7200, errcode: 0 });
+  requestResponses.push({ errcode: 0, errmsg: 'ok' });
+  await wecom.sendTemplateCardMessage(['u1', 'u2'], {
+    card_type: 'text_notice',
+    main_title: { title: '新会议通知 · Meeting Notice', desc: '季度复盘' },
+    sub_title_text: '请准时参会',
+    horizontal_content_list: [{ keyname: '时间 Time', value: '2026-12-30 15:00-16:00' }],
+    jump_list: [{ type: 1, url: 'https://x.com/checkin?id=m1&mode=code', title: '输码签到 · Code Check-in' }],
+    card_action: { type: 1, url: 'https://x.com/checkin?id=m1&mode=code' }
+  });
+  assert.equal(requestCalls.length, 1);
+  const sent = JSON.parse(requestBodies[0]);
+  assert.equal(sent.touser, 'u1|u2');
+  assert.equal(sent.agentid, 1000002);
+  assert.equal(sent.msgtype, 'template_card');
+  assert.equal(sent.template_card.card_type, 'text_notice');
+  assert.equal(sent.template_card.main_title.title, '新会议通知 · Meeting Notice');
+  assert.equal(sent.template_card.jump_list[0].url, 'https://x.com/checkin?id=m1&mode=code');
+
+  requestResponses.push({ errcode: 0, invaliduser: 'u2|u3', unlicenseduser: 'u3' });
+  const partial = await wecom.sendTemplateCardMessage(['u1', 'u2', 'u3'], {});
+  assert.equal(partial.sentCount, 1);
+  assert.equal(partial.failedCount, 2);
+  requestResponses.push({ errcode: 0, invaliduser: 'u1' });
+  await assert.rejects(() => wecom.sendTemplateCardMessage(['u1'], {}), /wecom send failed/);
+
+  requestResponses.push({ errcode: 40058, errmsg: 'invalid template_card' });
+  await assert.rejects(() => wecom.sendTemplateCardMessage(['u1'], { main_title: { title: 'x' } }), /wecom send failed: 40058/);
+});
+
 test('getOrgTree 构建部门树、去重成员并缓存 60 秒', async () => {
   wecom.clearOrgCache();
   wecom.setConfig({ corpId: 'c', agentId: '1000002', secret: 's', publicBase: 'https://x.com' });
